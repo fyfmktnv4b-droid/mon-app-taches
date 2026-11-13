@@ -18,6 +18,30 @@ Pour un seul scénario : `BENCH_ONLY=<nom>` (partie du nom de fichier), par exem
 
 L'isolation est celle du navigateur : résolveur (`--host-resolver-rules`), proxy piège (`--proxy-server`) et adresse réécrite dans la copie.
 
+## Faux Google et fausse fonction « agenda »
+
+Le banc ne parle **jamais** à Google.
+
+- **Faux écran d'accord** (`fakeGoogle.js`) : l'adresse réelle `https://accounts.google.com` est réécrite dans la copie vers `http://faux-google.supabase.co:<port>`. Ce nom en `*.supabase.co` est déjà envoyé au faux serveur par le résolveur : aucune nouvelle règle d'isolation. La préparation de la copie **échoue** s'il y reste une adresse Google réelle (`google.com`, `googleapis.com`, `googleusercontent.com`), dans les fichiers de l'app comme dans `vendor/`.
+- Le faux écran d'accord renvoie le navigateur vers `<app>/agenda-retour.html`, selon le mode choisi par `fake.agenda.setConsent(…)` :
+  - `full` : les deux cases cochées ;
+  - `partial-list` : liste des agendas refusée ;
+  - `partial-events` : événements refusés ;
+  - `denied` : `access_denied` ;
+  - `bad-state` : un state qui n'est pas celui envoyé.
+
+  Une autre adresse de retour est refusée (`redirect_uri_mismatch`).
+- **Fausse fonction** `POST /functions/v1/agenda` (`fakeAgenda.js`) : le contrat d'échange (actions `start`, `finish`, `status`, `calendars`, `events`, `unlink`, réponses et codes d'erreur) est écrit en tête du fichier. La vraie fonction et l'app devront le suivre.
+- **Données et pannes** :
+  - `fake.agenda.link(userId, …)` : lien déjà fait, comme depuis un autre appareil ;
+  - `setEvents(userId, […])` : événements, `day: 0` pour aujourd'hui, `1` pour demain ;
+  - `killToken(userId)` : jeton mort, d'où « à reconnecter » ;
+  - `expireStates()` : states expirés ;
+  - `setMode("online" | "error" | "hang" | "down")` : pannes de la fonction seule ;
+  - `setDelay(ms)` : fonction lente ;
+  - le hors-ligne de la page passe par `page.setOffline`.
+- **Appels reçus** : `fake.agenda.calls` et `callsOf(action)` notent chaque appel, même sans réponse. `fake.agenda.googleHits` note chaque passage par le faux écran d'accord.
+
 ## Le journal : requête de la page ou tentative de Chrome
 
 Tout ce qui sort vers une autre adresse arrive au piège, qui le **refuse toujours** et le journalise. À la fin du run, chaque refus est classé :

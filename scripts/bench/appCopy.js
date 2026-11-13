@@ -1,10 +1,12 @@
 // Copie de l'app dans un dossier temporaire HORS du dépôt, avec l'adresse
-// Supabase et la CSP réécrites vers le faux serveur. Le service worker n'est
+// Supabase et la CSP réécrites vers le faux serveur, et l'écran d'accord
+// Google vers le faux Google (fakeGoogle.js). Le service worker n'est
 // pas copié : le banc ne teste ni le cache ni le hors-ligne du navigateur.
 import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { REAL_GOOGLE_AUTH_ORIGIN, fakeGoogleOrigin, realGoogleAddresses } from "./fakeGoogle.js";
 
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DIRS = ["fonts", "icons", "illustrations", "vendor"];
@@ -18,15 +20,21 @@ export function projectRef(clientSource) {
   return ref;
 }
 
+// L'écran d'accord Google réel devient le faux Google du banc (fakeGoogle.js).
 export function rewrite(text, ref, apiPort) {
   return text
     .replaceAll(`https://${ref}.supabase.co`, `http://${ref}.supabase.co:${apiPort}`)
-    .replaceAll(`wss://${ref}.supabase.co`, `ws://${ref}.supabase.co:${apiPort}`);
+    .replaceAll(`wss://${ref}.supabase.co`, `ws://${ref}.supabase.co:${apiPort}`)
+    .replaceAll(REAL_GOOGLE_AUTH_ORIGIN, fakeGoogleOrigin(apiPort));
 }
 
-// Il ne doit rester AUCUNE adresse du vrai projet dans la copie.
+// Il ne doit rester AUCUNE adresse du vrai projet, ni aucune adresse Google
+// réelle, dans la copie.
 export function leftovers(text, ref, apiPort) {
-  return [...text.matchAll(new RegExp(`(?:https|wss)://${ref}\\.supabase\\.co|${ref}\\.supabase\\.co(?!:${apiPort})`, "g"))].map((m) => m[0]);
+  return [
+    ...[...text.matchAll(new RegExp(`(?:https|wss)://${ref}\\.supabase\\.co|${ref}\\.supabase\\.co(?!:${apiPort})`, "g"))].map((m) => m[0]),
+    ...realGoogleAddresses(text),
+  ];
 }
 
 export async function prepareAppCopy({ apiPort, repoRoot = REPO_ROOT }) {
@@ -47,7 +55,7 @@ export async function prepareAppCopy({ apiPort, repoRoot = REPO_ROOT }) {
   }
   if (found.length > 0) {
     await rm(dir, { recursive: true, force: true });
-    throw new Error(`La copie contient encore l'adresse du vrai projet :\n  ${found.join("\n  ")}`);
+    throw new Error(`La copie contient encore une adresse réelle (vrai projet ou Google) :\n  ${found.join("\n  ")}`);
   }
 
   return { dir, ref, apiOrigin: `http://${ref}.supabase.co:${apiPort}`, cleanup: () => rm(dir, { recursive: true, force: true }) };

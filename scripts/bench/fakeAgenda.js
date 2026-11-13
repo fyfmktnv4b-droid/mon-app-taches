@@ -1,0 +1,229 @@
+// FAUSSE fonction serveur « agenda » (Edge Function du plan P1) et FAUX écran
+// d'accord Google, servis par le faux Supabase (fakeSupabase.js). Rien ne part
+// vers Google : le banc ne fait qu'imiter ce que la vraie fonction répondra.
+//
+// CONTRAT D'ÉCHANGE (la vraie fonction et l'app devront le suivre) :
+//   POST /functions/v1/agenda, en-tête Authorization: Bearer <jeton de session>,
+//   corps JSON { action, ... }. Sans session d'utilisateur : 401 { error: "unauthorized" }.
+//   - start                       -> 200 { url } : lien vers l'écran d'accord Google,
+//                                    avec un state à usage unique (10 min, lié au compte).
+//   - finish { code, state }      -> 200 { linked: true, status: "active", calendarList }
+//                                    calendarList = false si la case « liste des
+//                                    agendas » a été décochée (agenda principal seul).
+//                                    400 { error } : "bad_state" (inconnu, déjà utilisé,
+//                                    autre compte), "state_expired", "bad_code",
+//                                    "events_scope_refused" (case « événements » décochée).
+//   - status                      -> 200 { linked: false }
+//                                    ou { linked: true, status, calendarList,
+//                                         calendars: [{ id, summary, primary, selected }] }
+//   - calendars { selected: [id] }-> 200 { ok: true, selected } (identifiants inconnus
+//                                    ignorés) ; 409 { error: "not_linked" } ;
+//                                    400 { error: "bad_calendars" }.
+//   - events { localDate, timeZone } -> 200 { linked: false }
+//                                    ou { linked: true, status: "needs_reconnect" }
+//                                    ou { linked: true, status: "active", fetchedAt,
+//                                         days: { [localDate]: [...], [lendemain]: [...] } }
+//                                    chaque événement : { id, calendarId, start, end, title }
+//                                    ("HH:MM"), triés par heure de début, agendas choisis
+//                                    seulement. 400 { error: "bad_date" } hors de
+//                                    « hier à demain » autour du jour du serveur.
+//   - unlink                      -> 200 { linked: false } : tout est oublié côté serveur.
+//   - autre action                -> 400 { error: "bad_action" }.
+// Au premier lien, seul l'agenda principal est choisi. À la reconnexion, le
+// choix est gardé pour les agendas qui existent encore.
+//
+// Faux écran d'accord : GET <faux Google>/o/oauth2/v2/auth?…&redirect_uri=…&state=…
+// -> 302 vers la page de retour de l'app, selon le mode d'accord (fakeGoogle.js).
+// Une adresse de retour autre que <app>/agenda-retour.html est refusée (400).
+import { randomBytes } from "node:crypto";
+import {
+  AGENDA_RETURN_PATH, GOOGLE_AUTH_PATH, SCOPE_EVENTS, SCOPE_LIST, CONSENT_MODES, consentRedirect, grantedScopes,
+} from "./fakeGoogle.js";
+
+export const AGENDA_PATH = "/functions/v1/agenda";
+// Pannes de la fonction seule (le reste du faux Supabase continue de répondre) :
+//   online : normal ; error : 500 ; hang : aucune réponse ; down : connexion coupée.
+// Réseau lent : setDelay(ms). Hors-ligne de la PAGE : page.setOffline (chrome.js).
+export const AGENDA_MODES = ["online", "error", "hang", "down"];
+export const DEFAULT_CALENDARS = [
+  { id: "principal", summary: "Agenda principal", primary: true },
+  { id: "sport", summary: "Sport", primary: false },
+];
+const STATE_TTL_MS = 10 * 60 * 1000;
+const ACTIONS = new Set(["start", "finish", "status", "calendars", "events", "unlink"]);
+
+const token = () => randomBytes(16).toString("hex");
+const pad = (n) => String(n).padStart(2, "0");
+const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const DATE = /^\d{4}-\d\d-\d\d$/;
+function addDays(date, days) {
+  const [y, m, d] = date.split("-").map(Number);
+  return localDate(new Date(y, m - 1, d + days));
+}
+function daysBetween(a, b) {
+  const utc = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((utc(a) - utc(b)) / 86400000);
+}
+
+// appOrigin, googleOrigin : fonctions (les ports ne sont connus qu'après l'écoute).
+export function createFakeAgenda({ appOrigin, googleOrigin }) {
+  let mode = "online";
+  let delayMs = 0;
+  let consentMode = "full";
+  const states = new Map();      // state -> { userId, expiresAt, used }
+  const codes = new Map();       // code -> { state, scopes, used }
+  const connections = new Map(); // userId -> { status, calendarList, calendars, selected: Set }
+  const events = new Map();      // userId -> [{ id, calendarId, day: 0|1, start, end, title }]
+  const calls = [];              // { action, userId, at } : chaque appel reçu, réponse ou non
+  const googleHits = [];         // { path, params } : chaque passage par le faux écran d'accord
+
+  const returnUrl = () => `${appOrigin()}${AGENDA_RETURN_PATH}`;
+
+  function link(userId, { calendarList = true, calendars = DEFAULT_CALENDARS, selected } = {}) {
+    const list = calendarList ? calendars.map((c) => ({ ...c })) : calendars.filter((c) => c.primary).map((c) => ({ ...c }));
+    const previous = connections.get(userId);
+    const wanted = selected ?? (previous ? [...previous.selected] : list.filter((c) => c.primary).map((c) => c.id));
+    const ids = new Set(list.map((c) => c.id));
+    connections.set(userId, { status: "active", calendarList, calendars: list, selected: new Set(wanted.filter((id) => ids.has(id))) });
+  }
+
+  function statusOf(userId) {
+    const c = connections.get(userId);
+    if (!c) return { linked: false };
+    return {
+      linked: true, status: c.status, calendarList: c.calendarList,
+      calendars: c.calendars.map((cal) => ({ id: cal.id, summary: cal.summary, primary: cal.primary, selected: c.selected.has(cal.id) })),
+    };
+  }
+
+  function eventsOf(userId, day0) {
+    const c = connections.get(userId);
+    const mine = (events.get(userId) ?? []).filter((e) => c.selected.has(e.calendarId));
+    const dayList = (n) => mine.filter((e) => e.day === n)
+      .sort((a, b) => a.start.localeCompare(b.start))
+      .map(({ id, calendarId, start, end, title }) => ({ id, calendarId, start, end, title }));
+    return { [day0]: dayList(0), [addDays(day0, 1)]: dayList(1) };
+  }
+
+  function act(action, body, userId) {
+    switch (action) {
+      case "start": {
+        const state = token();
+        states.set(state, { userId, expiresAt: Date.now() + STATE_TTL_MS, used: false });
+        const url = new URL(`${googleOrigin()}${GOOGLE_AUTH_PATH}`);
+        url.search = new URLSearchParams({
+          client_id: "client-du-banc", redirect_uri: returnUrl(), response_type: "code",
+          scope: [SCOPE_LIST, SCOPE_EVENTS].join(" "), access_type: "offline", prompt: "consent",
+          include_granted_scopes: "true", state,
+        }).toString();
+        return [200, { url: url.href }];
+      }
+      case "finish": {
+        const entry = states.get(body?.state);
+        if (!entry || entry.used || entry.userId !== userId) return [400, { error: "bad_state" }];
+        entry.used = true;
+        if (entry.expiresAt < Date.now()) return [400, { error: "state_expired" }];
+        const granted = codes.get(body?.code);
+        if (!granted || granted.used || granted.state !== body.state) return [400, { error: "bad_code" }];
+        granted.used = true;
+        if (!granted.scopes.includes(SCOPE_EVENTS)) return [400, { error: "events_scope_refused" }];
+        const calendarList = granted.scopes.includes(SCOPE_LIST);
+        link(userId, { calendarList });
+        return [200, { linked: true, status: "active", calendarList }];
+      }
+      case "status":
+        return [200, statusOf(userId)];
+      case "calendars": {
+        const c = connections.get(userId);
+        if (!c) return [409, { error: "not_linked" }];
+        if (!Array.isArray(body?.selected) || !body.selected.every((id) => typeof id === "string")) return [400, { error: "bad_calendars" }];
+        const ids = new Set(c.calendars.map((cal) => cal.id));
+        c.selected = new Set(body.selected.filter((id) => ids.has(id)));
+        return [200, { ok: true, selected: [...c.selected] }];
+      }
+      case "events": {
+        const day0 = body?.localDate;
+        if (typeof day0 !== "string" || !DATE.test(day0) || Math.abs(daysBetween(day0, localDate(new Date()))) > 1) return [400, { error: "bad_date" }];
+        const c = connections.get(userId);
+        if (!c) return [200, { linked: false }];
+        if (c.status !== "active") return [200, { linked: true, status: c.status }];
+        return [200, { linked: true, status: "active", fetchedAt: new Date().toISOString(), days: eventsOf(userId, day0) }];
+      }
+      case "unlink":
+        connections.delete(userId);
+        for (const [state, entry] of states) if (entry.userId === userId) states.delete(state);
+        return [200, { linked: false }];
+      default:
+        return [400, { error: "bad_action" }];
+    }
+  }
+
+  // Appel de la fonction. `send(status, body)` répond en JSON.
+  async function handleFunction(req, body, userId, send) {
+    const action = typeof body?.action === "string" ? body.action : null;
+    calls.push({ action, userId: userId ?? null, at: Date.now() });
+    if (mode === "down") return req.socket.destroy();
+    if (mode === "hang") return undefined;
+    if (delayMs > 0) await new Promise((ok) => setTimeout(ok, delayMs));
+    if (mode === "error") return send(500, { error: "server_error" });
+    if (req.method !== "POST") return send(405, { error: "method_not_allowed" });
+    if (!userId) return send(401, { error: "unauthorized" });
+    if (!ACTIONS.has(action)) return send(400, { error: "bad_action" });
+    const [status, answer] = act(action, body, userId);
+    return send(status, answer);
+  }
+
+  // Faux écran d'accord. Renvoie false si l'adresse n'est pas la sienne.
+  function handleGoogle(req, url, res) {
+    if (req.method !== "GET" || url.pathname !== GOOGLE_AUTH_PATH) return false;
+    googleHits.push({ path: url.pathname, params: Object.fromEntries(url.searchParams) });
+    const redirectUri = url.searchParams.get("redirect_uri");
+    if (redirectUri !== returnUrl() || url.searchParams.get("response_type") !== "code" || !url.searchParams.get("state")) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end("faux Google : redirect_uri_mismatch ou demande incomplète");
+      return true;
+    }
+    const code = token();
+    const state = url.searchParams.get("state");
+    codes.set(code, { state, scopes: grantedScopes(consentMode), used: false });
+    res.writeHead(302, { location: consentRedirect({ mode: consentMode, redirectUri, state, code }), "cache-control": "no-store" });
+    res.end();
+    return true;
+  }
+
+  const control = {
+    get calls() { return calls; },
+    callsOf: (action) => calls.filter((c) => c.action === action),
+    googleHits,
+    setMode(next) {
+      if (!AGENDA_MODES.includes(next)) throw new Error(`fausse fonction agenda : mode inconnu « ${next} »`);
+      mode = next;
+    },
+    setDelay(ms) { delayMs = ms; },
+    setConsent(next) {
+      if (!CONSENT_MODES.includes(next)) throw new Error(`faux Google : mode d'accord inconnu « ${next} »`);
+      consentMode = next;
+    },
+    // Lien déjà fait côté serveur (comme depuis un autre appareil).
+    link,
+    // events : [{ id, calendarId, day: 0 (jour demandé) | 1 (lendemain), start, end, title }]
+    setEvents(userId, list) { events.set(userId, list.map((e) => ({ ...e }))); },
+    // Jeton de reconnexion mort (invalid_grant chez Google) : « à reconnecter ».
+    killToken(userId) {
+      const c = connections.get(userId);
+      if (c) c.status = "needs_reconnect";
+    },
+    expireStates() { for (const entry of states.values()) entry.expiresAt = 0; },
+    connection(userId) {
+      const c = connections.get(userId);
+      return c ? { ...c, selected: [...c.selected] } : null;
+    },
+    reset() {
+      mode = "online"; delayMs = 0; consentMode = "full";
+      for (const m of [states, codes, connections, events]) m.clear();
+      calls.length = 0; googleHits.length = 0;
+    },
+  };
+
+  return { handleFunction, handleGoogle, control };
+}

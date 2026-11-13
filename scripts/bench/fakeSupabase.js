@@ -1,6 +1,8 @@
 // Serveurs locaux du banc. Trois écoutes, toutes sur 127.0.0.1 uniquement :
 //   - « app »   : sert la COPIE de l'app (voir appCopy.js) ;
-//   - « api »   : le FAUX Supabase (auth + REST), qui répond à la place du vrai ;
+//   - « api »   : le FAUX Supabase (auth + REST + fonction « agenda »), qui répond
+//                 à la place du vrai ; il sert aussi le FAUX écran d'accord
+//                 Google, reconnu à son nom (voir fakeAgenda.js, fakeGoogle.js) ;
 //   - « piege » : reçoit tout ce que Chrome tenterait d'envoyer ailleurs (Chrome
 //                 est lancé avec ce serveur comme proxy, voir isolation.js). Il
 //                 refuse tout et journalise : rien ne sort de la machine.
@@ -10,6 +12,8 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { resolve, join, extname, sep } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
+import { AGENDA_PATH, createFakeAgenda } from "./fakeAgenda.js";
+import { FAKE_GOOGLE_SUBDOMAIN, fakeGoogleOrigin } from "./fakeGoogle.js";
 
 export const REFUSED = "BENCH-REFUSED";
 const TYPES = {
@@ -41,6 +45,7 @@ export async function startServers() {
   let delayMs = 0; // réseau lent simulé : attente avant chaque réponse du faux Supabase
   let appDir = null;
   const ports = {};
+  const agenda = createFakeAgenda({ appOrigin: () => `http://127.0.0.1:${ports.app}`, googleOrigin: () => fakeGoogleOrigin(ports.api) });
 
   // --- Journal ---------------------------------------------------------------
 
@@ -304,6 +309,12 @@ export async function startServers() {
     const userId = accessTokens.get(token);
     res.cors = cors; // ajoutés par reply() à toute réponse
     try {
+      // Faux écran d'accord Google : même serveur, reconnu à son nom (fakeGoogle.js).
+      if ((req.headers.host ?? "").startsWith(`${FAKE_GOOGLE_SUBDOMAIN}.`)) {
+        if (agenda.handleGoogle(req, url, res)) return undefined;
+        throw new Unhandled(`faux Google ${req.method} ${url.pathname}`);
+      }
+      if (url.pathname === AGENDA_PATH) return await agenda.handleFunction(req, body, userId, (status, answer) => json(res, status, answer));
       if (url.pathname.startsWith("/auth/v1/")) return handleAuth(req, res, url, body, userId);
       if (url.pathname.startsWith("/rest/v1/")) return handleRest(req, res, url, body, userId);
       throw new Unhandled(url.pathname);
@@ -340,6 +351,8 @@ export async function startServers() {
     setDelay(ms) { delayMs = ms; },
     setAppDir(dir) { appDir = resolve(dir); },
     seedUser({ email, password }) { return createUser(email, password); },
+    // Fausse fonction « agenda » et faux Google (fakeAgenda.js) : modes, données, appels reçus.
+    agenda: agenda.control,
     // Le contrôle d'isolation déclare ses sondes : leurs échecs voulus ne sont pas comptés comme fuites.
     expectProbe(fragment) { wantedProbes.push(fragment); },
     // Fuites : requêtes de la PAGE vers une autre adresse (refusées), hors sondes voulues.
