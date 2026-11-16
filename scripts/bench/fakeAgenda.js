@@ -113,8 +113,9 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
         const url = new URL(`${googleOrigin()}${GOOGLE_AUTH_PATH}`);
         url.search = new URLSearchParams({
           client_id: "client-du-banc", redirect_uri: returnUrl(), response_type: "code",
-          scope: [SCOPE_LIST, SCOPE_EVENTS].join(" "), access_type: "offline", prompt: "consent",
-          include_granted_scopes: "true", state,
+          // Mêmes paramètres que le vrai fournisseur (googleProvider.js, qui le vérifie).
+          // Pas de include_granted_scopes : le jeton ne couvre que ce qui est coché cette fois.
+          scope: [SCOPE_LIST, SCOPE_EVENTS].join(" "), access_type: "offline", prompt: "consent", state,
         }).toString();
         return [200, { url: url.href }];
       }
