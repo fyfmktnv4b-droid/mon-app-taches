@@ -199,11 +199,25 @@ export function cleanTitle(value, max = TITLE_MAX) {
 // ---------------------------------------------------------------------------
 // Événements : ce que Google renvoie -> ce que l'app reçoit.
 //   Laissés de côté : « toute la journée » (start.date), annulés, refusés par
-//   la personne elle-même, 24 h ou plus, hors du jour demandé et du lendemain.
+//   la personne elle-même, 24 h ou plus, hors du jour demandé et du lendemain,
+//   et les types de EXCLUDED_EVENT_TYPES.
 //   Un événement est rangé au jour local de son DÉBUT ; celui qui a commencé
 //   la veille et dure encore à minuit n'est pas listé.
 //   Ne sortent que : id, agenda, heures locales « HH:MM », titre nettoyé.
 // ---------------------------------------------------------------------------
+
+// Types d'événements laissés de côté (champ `eventType` de chaque événement).
+// TOUT le choix est ici : pour écarter un autre type, ajouter son nom ; pour
+// tout garder, vider la liste. Types connus de Google le 17 novembre 2026 :
+// default, birthday, focusTime, fromGmail, outOfOffice, workingLocation
+// (developers.google.com/workspace/calendar/api/v3/reference/events).
+// « workingLocation » : le lieu de travail du jour (« Bureau », « Télétravail »),
+// qui n'est pas un rendez-vous.
+// On filtre ici plutôt qu'avec le paramètre `eventTypes` de events.list : ce
+// paramètre est une liste de types À RENVOYER (« Event types to return »,
+// .../reference/events/list), sans moyen de dire « tout sauf ». S'y fier
+// ferait disparaître sans bruit tout type que Google ajouterait plus tard.
+export const EXCLUDED_EVENT_TYPES = ["workingLocation"];
 
 const RFC3339 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 const instant = (value) => (typeof value === "string" && RFC3339.test(value) ? Date.parse(value) : Number.NaN);
@@ -212,6 +226,7 @@ function readEvent(item, calendarId, days, timeZone) {
   if (!item || typeof item !== "object") return "invalid";
   if (item.status === "cancelled") return "cancelled";
   if (typeof item.id !== "string" || item.id === "" || item.id.length > 1024) return "invalid";
+  if (EXCLUDED_EVENT_TYPES.includes(item.eventType)) return "excludedType";
   if (typeof item.start?.date === "string" && item.start.dateTime === undefined) return "allDay";
   const startMs = instant(item.start?.dateTime);
   const endMs = instant(item.end?.dateTime);
@@ -234,7 +249,7 @@ function readEvent(item, calendarId, days, timeZone) {
 // `skipped` ne contient que des nombres : il peut aller dans les journaux.
 export function dayEvents(calendars, { localDate, timeZone }) {
   const kept = { [localDate]: [], [addDays(localDate, 1)]: [] };
-  const skipped = { allDay: 0, cancelled: 0, declined: 0, outside: 0, tooLong: 0, invalid: 0 };
+  const skipped = { allDay: 0, cancelled: 0, declined: 0, excludedType: 0, outside: 0, tooLong: 0, invalid: 0 };
   for (const entry of Array.isArray(calendars) ? calendars : []) {
     if (!entry || typeof entry.calendarId !== "string" || !Array.isArray(entry.items)) continue;
     for (const item of entry.items) {

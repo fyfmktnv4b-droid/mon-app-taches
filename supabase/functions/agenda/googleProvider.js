@@ -14,6 +14,10 @@
 //   - événements : singleEvents, orderBy=startTime, timeMin, timeMax,
 //     maxAttendees, maxResults, pageToken
 //     (developers.google.com/workspace/calendar/api/v3/reference/events/list) ;
+//     le paramètre eventTypes (relu le 17 novembre 2026, même page : « Event
+//     types to return », « If unset, returns all event types ») n'est PAS
+//     envoyé : on reçoit tous les types, et le tri se fait sur le champ
+//     eventType de chaque événement (EXCLUDED_EVENT_TYPES, agendaServerLogic.js) ;
 //   - sélection de champs `fields`
 //     (developers.google.com/workspace/calendar/api/guides/performance) ;
 //   - erreurs de quota : 403 ou 429, raisons rateLimitExceeded,
@@ -41,7 +45,8 @@ const CALENDAR_PAGES = 4;
 const EVENT_PAGES = 2;
 const PAGE_SIZE = "250";
 const CALENDAR_FIELDS = "items(id,summary,summaryOverride,primary,deleted),nextPageToken";
-const EVENT_FIELDS = "items(id,status,summary,start(date,dateTime),end(date,dateTime),attendees(self,responseStatus)),nextPageToken";
+// eventType : lu par dayEvents pour écarter les types de EXCLUDED_EVENT_TYPES.
+const EVENT_FIELDS = "items(id,status,eventType,summary,start(date,dateTime),end(date,dateTime),attendees(self,responseStatus)),nextPageToken";
 const ISO_INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
 
 // kind :

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
-  LINKS_PER_HOUR, MAX_SELECTED_CALENDARS, PRIMARY_ID, PRIMARY_LABEL, READ_INTERVAL_MS, SCOPE_EVENTS, SCOPE_LIST,
+  EXCLUDED_EVENT_TYPES, LINKS_PER_HOUR, MAX_SELECTED_CALENDARS, PRIMARY_ID, PRIMARY_LABEL, READ_INTERVAL_MS, SCOPE_EVENTS, SCOPE_LIST,
   STATE_TTL_MINUTES, TITLE_MAX, UNTITLED,
   addDays, calendarsWithSelection, checkClaimedState, cleanSelection, cleanTitle, dateProblem, dayEvents, dayWindow,
   hashState, isPlausibleState, linkAllowed, localDateIn, logLine, newState, normalizeCalendars, pruneSelection,
@@ -239,7 +239,7 @@ test("events: local times, day by day, sorted by start", () => {
     ],
     "2026-11-17": [{ id: "d", calendarId: PRIMARY_ID, start: "08:15", end: "09:00", title: "Titre d" }],
   });
-  assert.deepEqual(skipped, { allDay: 0, cancelled: 0, declined: 0, outside: 0, tooLong: 0, invalid: 0 });
+  assert.deepEqual(skipped, { allDay: 0, cancelled: 0, declined: 0, excludedType: 0, outside: 0, tooLong: 0, invalid: 0 });
 });
 
 test("events: all-day, declined, cancelled and out-of-window events are left out", () => {
@@ -264,7 +264,7 @@ test("events: all-day, declined, cancelled and out-of-window events are left out
   ] }], { localDate: "2026-11-16", timeZone: "Europe/Paris" });
   assert.deepEqual(days["2026-11-16"].map((e) => e.id), ["garde", "accepte", "peut-etre", "sans-reponse", "autre-refuse"]);
   assert.deepEqual(days["2026-11-17"].map((e) => e.id), ["tentative"]);
-  assert.deepEqual(skipped, { allDay: 2, cancelled: 1, declined: 1, outside: 2, tooLong: 1, invalid: 0 });
+  assert.deepEqual(skipped, { allDay: 2, cancelled: 1, declined: 1, excludedType: 0, outside: 2, tooLong: 1, invalid: 0 });
 });
 
 test("events: midnight and clock-change days", () => {
@@ -287,6 +287,27 @@ test("events: midnight and clock-change days", () => {
     timed("premier", "2026-10-25T02:30:00+02:00", "2026-10-25T02:45:00+02:00"),
   ] }], { localDate: "2026-10-25", timeZone: "Europe/Paris" });
   assert.deepEqual(autumn.days["2026-10-25"].map((e) => [e.id, e.start]), [["premier", "02:30"], ["second", "02:30"]]);
+});
+
+test("events: working-location events are left out, every other type is kept, even one Google would add later", () => {
+  // Le choix tient dans UNE constante.
+  assert.deepEqual(EXCLUDED_EVENT_TYPES, ["workingLocation"]);
+  const at = (hour) => ({ start: { dateTime: `2026-11-16T${hour}:00:00+01:00` }, end: { dateTime: `2026-11-16T${hour}:30:00+01:00` } });
+  const { days, skipped } = dayEvents([{ calendarId: PRIMARY_ID, items: [
+    { id: "lieu", eventType: "workingLocation", summary: "Bureau", ...at("09") },
+    { id: "lieu-journee", eventType: "workingLocation", summary: "Télétravail", start: { date: "2026-11-16" }, end: { date: "2026-11-17" } },
+    { id: "normal", eventType: "default", summary: "Dentiste", ...at("10") },
+    { id: "sans-type", summary: "Café", ...at("11") },
+    { id: "concentration", eventType: "focusTime", summary: "Dossier", ...at("12") },
+    { id: "absence", eventType: "outOfOffice", summary: "Absent", ...at("13") },
+    { id: "courriel", eventType: "fromGmail", summary: "Train", ...at("14") },
+    { id: "futur", eventType: "typeAjoutePlusTard", summary: "Autre", ...at("15") },
+    { id: "type-illisible", eventType: 12, summary: "Encore un", ...at("16") },
+  ] }], { localDate: "2026-11-16", timeZone: "Europe/Paris" });
+  assert.deepEqual(days["2026-11-16"].map((e) => e.id), ["normal", "sans-type", "concentration", "absence", "courriel", "futur", "type-illisible"]);
+  assert.deepEqual(skipped, { allDay: 0, cancelled: 0, declined: 0, excludedType: 2, outside: 0, tooLong: 0, invalid: 0 });
+  // Le type ne sort jamais vers l'app.
+  assert.deepEqual(Object.keys(days["2026-11-16"][0]).sort(), ["calendarId", "end", "id", "start", "title"]);
 });
 
 test("events: unreadable items are skipped and counted, titles are cleaned, nothing else leaks out", () => {

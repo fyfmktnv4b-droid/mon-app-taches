@@ -156,7 +156,9 @@ test("events: one read per calendar, recurring events expanded, the window given
   assert.deepEqual(req.query, {
     singleEvents: "true", orderBy: "startTime", timeMin: window.timeMin, timeMax: window.timeMax,
     maxAttendees: "1", maxResults: "250",
-    fields: "items(id,status,summary,start(date,dateTime),end(date,dateTime),attendees(self,responseStatus)),nextPageToken",
+    // eventType : pour écarter les « lieux de travail » (EXCLUDED_EVENT_TYPES). Pas de
+    // paramètre eventTypes : Google renvoie alors tous les types.
+    fields: "items(id,status,eventType,summary,start(date,dateTime),end(date,dateTime),attendees(self,responseStatus)),nextPageToken",
   });
   // Ni description, ni lieu, ni adresses des invités : ils ne sont même pas demandés.
   for (const unwanted of ["description", "location", "email", "organizer", "creator", "hangoutLink", "conferenceData"]) assert.ok(!req.query.fields.includes(unwanted), unwanted);
