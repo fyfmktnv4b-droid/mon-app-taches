@@ -18,8 +18,14 @@ export function findChrome() {
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-class Cdp {
-  #ws; #next = 1; #pending = new Map(); #listeners = new Set();
+// Délai maximum d'une commande CDP. Sans lui, une commande restée sans réponse
+// (une évaluation qui attend une promesse jamais tenue, un onglet figé) bloquait
+// le banc entier sans rien écrire. Les attentes des scénarios vont jusqu'à 20 s :
+// la marge reste large.
+export const CDP_TIMEOUT_MS = 60000;
+
+export class Cdp {
+  #ws; #next = 1; #pending = new Map(); #listeners = new Set(); #timeoutMs;
 
   static async connect(url) {
     const ws = new WebSocket(url);
@@ -27,23 +33,34 @@ class Cdp {
     return new Cdp(ws);
   }
 
-  constructor(ws) {
+  constructor(ws, { timeoutMs = CDP_TIMEOUT_MS } = {}) {
     this.#ws = ws;
+    this.#timeoutMs = timeoutMs;
     ws.onmessage = ({ data }) => {
       const message = JSON.parse(data);
       if (!message.id) return this.#listeners.forEach((listener) => listener(message));
       const waiting = this.#pending.get(message.id);
+      if (!waiting) return; // réponse arrivée après le délai : la commande a déjà échoué
       this.#pending.delete(message.id);
+      clearTimeout(waiting.timer);
       if (message.error) waiting.ko(new Error(`${waiting.method} : ${message.error.message}`));
       else waiting.ok(message.result);
     };
-    ws.onclose = () => this.#pending.forEach((waiting) => waiting.ko(new Error("CDP : connexion fermée")));
+    ws.onclose = () => this.#pending.forEach((waiting) => {
+      clearTimeout(waiting.timer);
+      waiting.ko(new Error("CDP : connexion fermée"));
+    });
   }
 
   send(method, params = {}, sessionId) {
     const id = this.#next++;
     return new Promise((ok, ko) => {
-      this.#pending.set(id, { ok, ko, method });
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        const seconds = String(this.#timeoutMs / 1000).replace(".", ",");
+        ko(new Error(`${method} : aucune réponse de Chrome après ${seconds} s`));
+      }, this.#timeoutMs);
+      this.#pending.set(id, { ok, ko, method, timer });
       this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }

@@ -91,7 +91,8 @@ Un fichier `scenarios/<nom>.js` qui exporte `name` et `async run({ page, fake, a
 
 ## Tests
 
-- `node --test` lance les tests sans Chrome (verdict, drapeaux, copie, faux serveur).
+- `node --test` lance les tests sans Chrome (verdict, drapeaux, copie, faux serveur, délai des commandes CDP).
+- Chaque commande envoyée à Chrome (CDP) échoue au bout de 60 s sans réponse (`CDP_TIMEOUT_MS`, `chrome.js`) : un onglet figé fait échouer le scénario avec le nom de la commande, au lieu de bloquer le banc sans rien écrire (constaté une fois, pendant « Menu », sans reproduction).
 - Les tests avec Chrome (le contrôle doit échouer sans le mappage `*.supabase.co`, ou avec un service worker) ne tournent que sur demande : `BENCH_CHROME=1 node --test scripts/bench/isolation.chrome.test.js`. Ignorés si Chrome est absent. La sonde 2 n'est testée qu'en logique pure : retirer le piège ferait réellement sortir des requêtes.
 
 ## Ce que le banc ne couvre PAS
