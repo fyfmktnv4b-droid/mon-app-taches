@@ -65,6 +65,26 @@ Avec `BENCH_CAPTURE_DIR=<dossier>` (et `BENCH_CAPTURE_LABEL=avant` ou `apres`), 
 
 `scenarios/menu.js` (v45) vérifie, image par image, le **menu** : un écran touché depuis le menu (Historique, Réglages, Bilan, Ma routine, et Réglages vers Bilan) apparaît menu compris, en un coup. Le menu reste ouvert jusqu'à ce que l'écran d'arrivée soit prêt, puis menu fermé et écran d'arrivée sont dans la même image ; jamais l'écran de départ sans son menu (`checkMenuTransition` dans `frames.js`, testée sans Chrome). Réseau à 0, 150 et 1000 ms (« Chargement… » vers 300 ms, menu compris). Il vérifie aussi l'entrée de l'écran où l'on est déjà, les gestes ignorés pendant l'attente (voile, bouton du menu, Échap, seconde entrée), ce qui est sous le doigt (le menu ou son voile, pas l'écran de dessous), un autre écran qui prend la place (notification, « Fermer »), la lecture en échec, le hors-ligne et « Sauvegarder mes tâches ». Il ne mesure pas l'état « pressé » (`:hover` / `:active` d'iOS). Écrit avant la correction : il échouait sur la v44 (menu refermé au toucher), il passe depuis la v45.
 
+`scenarios/agenda.js` (Agenda Google, publication 1) a été **écrit avant le code de l'app**. Sur la v45, 12 des 13 points échouent : il n'y a ni liaison ni bandeau. Le point 1 (« sans lien ») passe déjà et sert de garde.
+
+Les 13 points sont indépendants, avec un compte neuf chacun. Tous sont joués, puis le scénario échoue avec la liste de ceux qui ont échoué :
+
+1. sans lien : aucun bandeau, aucun appel ;
+2. lier : retour propre, un seul `finish`, toujours connecté ;
+3. refus total ;
+4. refus partiel ;
+5. state mauvais, expiré ou réutilisé ;
+6. bandeau dès la première image, sans saut, insensible aux pannes, couleurs de `:root` ;
+7. hors-ligne ;
+8. « Reconnecter » d'au moins 44 px ;
+9. titres hostiles ;
+10. bascule Aujourd'hui / Demain (horloge de la page réglée sur hier 10:00, 19:59, 20:00 et 20:01, toujours dans le passé, pour que le jeton de session reste valable) ;
+11. compte A puis compte B, déconnexion en ligne puis hors-ligne ;
+12. délier ;
+13. choix des agendas.
+
+Ses sélecteurs (`#agenda-block`, `.agenda-toggle`, `#agenda-settings`, etc.) forment le **contrat d'interface** que l'app devra suivre. Ils sont écrits en tête du fichier. Les vérifications au-delà de la section Agenda des Réglages n'ont encore jamais tourné : elles s'exécuteront quand l'app existera.
+
 ## Ajouter un scénario
 
 Un fichier `scenarios/<nom>.js` qui exporte `name` et `async run({ page, fake, appOrigin, log })`. Il lève une erreur s'il échoue. `page` fournit `goto`, `evaluate`, `waitFor`, `tapSelector`, `swipe`, `typeText`, `setOffline` ; `fake` donne les modes de panne (`setMode("online" | "hang" | "down" | "refuse400")`), un réseau lent (`setDelay(ms)`), la base (`fake.db`) et `seedUser`.
