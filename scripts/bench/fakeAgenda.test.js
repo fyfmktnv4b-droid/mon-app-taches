@@ -17,7 +17,7 @@ function call(port, { host, method = "GET", path = "/", headers = {}, body }) {
         const text = Buffer.concat(chunks).toString();
         let json = null;
         try { json = JSON.parse(text); } catch { /* texte brut */ }
-        done({ status: res.statusCode, text, json, location: res.headers.location ?? null });
+        done({ status: res.statusCode, text, json, location: res.headers.location ?? null, headers: res.headers });
       });
     });
     req.on("error", fail);
@@ -193,8 +193,13 @@ test("events when not linked, or with a dead token; unlink forgets everything", 
   fake.agenda.link(user.id);
   fake.agenda.killToken(user.id);
   assert.deepEqual((await agenda({ action: "events", localDate: today, timeZone: "Europe/Paris" })).json, { linked: true, status: "needs_reconnect" });
-  assert.equal((await agenda({ action: "status" })).json.status, "needs_reconnect");
-  assert.deepEqual((await agenda({ action: "unlink" })).json, { linked: false });
+  // À reconnecter : la liste des agendas n'est plus lisible (plus de jeton), le choix non plus.
+  const dead = await agenda({ action: "status" });
+  assert.deepEqual([dead.json.status, dead.json.calendars], ["needs_reconnect", []]);
+  const choice = await agenda({ action: "calendars", selected: ["principal"] });
+  assert.deepEqual([choice.status, choice.json], [409, { error: "needs_reconnect" }]);
+  // Jeton déjà mort : rien à révoquer chez Google, donc revoked = true.
+  assert.deepEqual((await agenda({ action: "unlink" })).json, { linked: false, revoked: true });
   assert.equal(fake.agenda.connection(user.id), null);
   assert.deepEqual((await agenda({ action: "status" })).json, { linked: false });
 }));
@@ -244,4 +249,54 @@ test("failure modes of the agenda function only: error, hang, cut, slow; Supabas
   assert.throws(() => fake.agenda.setMode("lent"), /mode/);
   // Chaque appel est noté, même ceux qui n'ont pas eu de réponse.
   assert.equal(fake.agenda.callsOf("status").length, 4);
+}));
+
+test("unlink answers revoked: true when Google confirms, false when it does not; the link is forgotten either way", () => withServers(async (fake) => {
+  const { user, agenda } = await signedIn(fake);
+  fake.agenda.link(user.id);
+  assert.deepEqual((await agenda({ action: "unlink" })).json, { linked: false, revoked: true });
+  fake.agenda.link(user.id);
+  fake.agenda.failRevocation();
+  assert.deepEqual((await agenda({ action: "unlink" })).json, { linked: false, revoked: false });
+  assert.equal(fake.agenda.connection(user.id), null);
+  // Sans lien : rien à révoquer.
+  assert.deepEqual((await agenda({ action: "unlink" })).json, { linked: false, revoked: true });
+  fake.agenda.reset();
+  fake.agenda.link(user.id);
+  assert.deepEqual((await agenda({ action: "unlink" })).json, { linked: false, revoked: true });
+}));
+
+test("rate limit: a refused read answers 429 too_many_requests with a Retry-After header in seconds", () => withServers(async (fake) => {
+  const { user, agenda } = await signedIn(fake);
+  const today = localDate();
+  const read = (day = today) => agenda({ action: "events", localDate: day, timeZone: "Europe/Paris" });
+  fake.agenda.setRateLimit("events", 37);
+  // La limite ne concerne qu'un compte lié et actif : les autres réponses passent avant.
+  assert.deepEqual((await read()).json, { linked: false });
+  fake.agenda.link(user.id);
+  const refused = await read();
+  assert.deepEqual([refused.status, refused.json, refused.headers["retry-after"]], [429, { error: "too_many_requests" }, "37"]);
+  // La page doit pouvoir lire l'en-tête (il n'est pas dans la liste lisible par défaut).
+  assert.match(refused.headers["access-control-expose-headers"] ?? "", /\*|retry-after/i);
+  assert.equal((await read(shift(today, 5))).json.error, "bad_date");
+  assert.equal((await agenda({ action: "status" })).json.status, "active");
+  fake.agenda.killToken(user.id);
+  assert.deepEqual((await read()).json, { linked: true, status: "needs_reconnect" });
+  fake.agenda.link(user.id);
+  fake.agenda.setRateLimit("events", null);
+  const ok = await read();
+  assert.deepEqual([ok.status, ok.json.status, ok.headers["retry-after"]], [200, "active", undefined]);
+}));
+
+test("rate limit: a refused link answers 429 before any state is made; reset lifts the limits", () => withServers(async (fake) => {
+  const { agenda } = await signedIn(fake);
+  fake.agenda.setRateLimit("start", 1800);
+  const refused = await agenda({ action: "start" });
+  assert.deepEqual([refused.status, refused.json, refused.headers["retry-after"]], [429, { error: "too_many_requests" }, "1800"]);
+  assert.equal(fake.agenda.googleHits.length, 0);
+  assert.throws(() => fake.agenda.setRateLimit("unlink", 5), /action/);
+  assert.throws(() => fake.agenda.setRateLimit("events", 0.5), /secondes/);
+  fake.agenda.reset();
+  const { agenda: again } = await signedIn(fake, "b@example.test");
+  assert.equal((await again({ action: "start" })).status, 200);
 }));

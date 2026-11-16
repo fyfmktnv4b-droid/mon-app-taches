@@ -3,7 +3,7 @@
 // Écrit AVANT le code de l'app : il doit échouer sur la v45 (aucune liaison,
 // aucun bandeau), puis passer quand la publication 1 est faite.
 //
-// Les 13 points sont indépendants (un compte neuf chacun) ; tous sont joués,
+// Les 14 points sont indépendants (un compte neuf chacun) ; tous sont joués,
 // et le scénario échoue à la fin avec la liste de ceux qui ont échoué.
 //   1. Sans lien : aucun bandeau, aucun appel à la fonction ni à Google sur
 //      « Aujourd'hui », de toute la session (Réglages : un appel « status » au plus).
@@ -34,6 +34,10 @@
 //      aucun appel ensuite.
 //  13. Choix des agendas : enregistré sans redessin, confirmation ; échec : la
 //      case reprend son état, pas de confirmation.
+//  14. Lecture refusée par la limite du serveur (429, Retry-After) : avec une
+//      copie, elle reste affichée (« copie de HH:MM ») ; sans copie (autre
+//      appareil dans la même minute), un message neutre. Aucune erreur, pas de
+//      rouge, pas de nouvel essai en rafale.
 //
 // CONTRAT D'INTERFACE (l'app devra le suivre) :
 //   Bandeau : #agenda-block (élément gardé d'un rendu à l'autre, sous la
@@ -41,7 +45,9 @@
 //   .agenda-summary (texte de la ligne repliée : le jour écrit, puis le nombre
 //   d'événements), .agenda-copy (« copie de HH:MM »), .agenda-day[data-day=
 //   "today"|"tomorrow"] (aria-pressed), .agenda-list (zone de hauteur fixe),
-//   .agenda-event > .agenda-event-time + .agenda-event-title, .agenda-reconnect.
+//   .agenda-event > .agenda-event-time + .agenda-event-title, .agenda-reconnect,
+//   .agenda-note (message neutre, visible dans la ligne repliée, quand il n'y a
+//   rien à montrer : lecture refusée ou impossible, sans copie).
 //   Réglages : #agenda-settings ; #agenda-link, #agenda-link-hint, #agenda-reconnect,
 //   #agenda-unlink, #agenda-status (role="status"), #agenda-calendars avec
 //   input[type=checkbox][data-calendar-id], #agenda-calendars-status.
@@ -785,6 +791,56 @@ export async function run({ page, fake, appOrigin, log }) {
       must(await page.evaluate(`(document.getElementById("agenda-calendars-status")?.textContent ?? "") === ""`), "confirmation affichée après un échec");
       must(fake.agenda.connection(user.id)?.selected.includes("sport"), "l'échec a modifié le choix enregistré");
     });
+
+    // 14. Lecture refusée par la limite du serveur (429).
+    await point(14, "lecture refusée (429) : la copie ou un message neutre, ni rouge ni rafale", async () => {
+      const email = "agenda-p14@example.test";
+      const user = fake.seedUser({ email, password: PASSWORD });
+      fake.agenda.link(user.id);
+      fake.agenda.setEvents(user.id, EVENTS);
+      seedRoutineSkipped(fake, user.id);
+      await resetBrowser(page, appOrigin);
+      await reload(page, appOrigin);
+      await signIn(page, email);
+      await toMain(page);
+      await learnLinkThroughSettings(page);
+      await page.waitFor(`/2/.test(${BLOCK}.summary ?? "")`, { timeout: SHORT, label: "le bandeau rempli (2 événements)" });
+      const quiet = `document.getElementById("app-error").textContent === ""`;
+
+      // Avec une copie : elle reste affichée, datée, sans erreur.
+      fake.agenda.setRateLimit("events", 3600);
+      const readsBefore = fake.agenda.callsOf("events").length;
+      await reload(page, appOrigin);
+      await toMain(page);
+      await page.waitFor(`/copie de \\d\\d:\\d\\d/.test(document.querySelector("#agenda-block .agenda-copy")?.textContent ?? "")`, { timeout: SHORT, label: "« copie de HH:MM » après un refus 429" });
+      await new Promise((ok) => setTimeout(ok, 2500));
+      const kept = await page.evaluate(BLOCK);
+      must(kept.shown && /2/.test(kept.summary ?? ""), `refus 429 : la copie n'est plus affichée (« ${kept.summary} »)`);
+      must(await page.evaluate(quiet), "refus 429 avec copie : erreur affichée");
+      const withCopy = await page.evaluate(PALETTE_CHECK);
+      must(withCopy.red.length === 0, `refus 429 avec copie : rouge dans le bandeau (${withCopy.red.join(" ; ")})`);
+      const reads = fake.agenda.callsOf("events").length - readsBefore;
+      must(reads >= 1, "refus 429 : la page n'a demandé aucune lecture (le cas n'a pas été joué)");
+      must(reads === 1, `refus 429 : ${reads} lectures en 2,5 s (1 attendue : pas de nouvel essai en rafale)`);
+
+      // Sans copie (autre appareil, dans la même minute) : un message neutre.
+      await resetBrowser(page, appOrigin);
+      await reload(page, appOrigin);
+      await signIn(page, email);
+      await toMain(page);
+      await learnLinkThroughSettings(page);
+      await waitBlock(page, "le bandeau sans copie, lecture refusée");
+      await page.waitFor(`(() => { const n = document.querySelector("#agenda-block .agenda-note"); return !!n && n.textContent.trim().length > 0 && n.getBoundingClientRect().height > 0; })()`, { timeout: SHORT, label: "le message neutre sans copie (.agenda-note)" });
+      await new Promise((ok) => setTimeout(ok, 1000));
+      const empty = await page.evaluate(BLOCK);
+      must(empty.rows === 0 && empty.titles.length === 0, `sans copie : ${empty.rows} événement(s) affiché(s)`);
+      must(!/copie de/.test(empty.copy ?? ""), `sans copie : « ${empty.copy} » affiché`);
+      must(empty.height >= MIN_TOUCH, `sans copie : ligne repliée de ${empty.height} px (au moins ${MIN_TOUCH})`);
+      must(await page.evaluate(quiet), "refus 429 sans copie : erreur affichée");
+      const noCopy = await page.evaluate(PALETTE_CHECK);
+      must(noCopy.offCount === 0, `sans copie : couleurs hors des variables de :root (${noCopy.off.join(" ; ")})`);
+      must(noCopy.red.length === 0, `sans copie : message en rouge (${noCopy.red.join(" ; ")})`);
+    });
   } finally {
     await setClock(page, null).catch(() => {});
     await removeInstrument();
@@ -792,6 +848,6 @@ export async function run({ page, fake, appOrigin, log }) {
   }
 
   if (problems.length) {
-    throw new Error(`${problems.length} point(s) sur 13 en échec :\n    ${problems.join("\n    ")}`);
+    throw new Error(`${problems.length} point(s) sur 14 en échec :\n    ${problems.join("\n    ")}`);
   }
 }

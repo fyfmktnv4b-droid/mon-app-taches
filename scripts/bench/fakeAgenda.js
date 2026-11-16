@@ -16,9 +16,11 @@
 //   - status                      -> 200 { linked: false }
 //                                    ou { linked: true, status, calendarList,
 //                                         calendars: [{ id, summary, primary, selected }] }
+//                                    « à reconnecter » : calendars = [] (sans jeton, la
+//                                    liste n'est plus lisible).
 //   - calendars { selected: [id] }-> 200 { ok: true, selected } (identifiants inconnus
-//                                    ignorés) ; 409 { error: "not_linked" } ;
-//                                    400 { error: "bad_calendars" }.
+//                                    ignorés) ; 409 { error: "not_linked" } ou
+//                                    { error: "needs_reconnect" } ; 400 { error: "bad_calendars" }.
 //   - events { localDate, timeZone } -> 200 { linked: false }
 //                                    ou { linked: true, status: "needs_reconnect" }
 //                                    ou { linked: true, status: "active", fetchedAt,
@@ -27,8 +29,20 @@
 //                                    ("HH:MM"), triés par heure de début, agendas choisis
 //                                    seulement. 400 { error: "bad_date" } hors de
 //                                    « hier à demain » autour du jour du serveur.
-//   - unlink                      -> 200 { linked: false } : tout est oublié côté serveur.
+//   - unlink                      -> 200 { linked: false, revoked } : tout est oublié côté
+//                                    serveur. revoked = false : Google n'a pas confirmé la
+//                                    révocation (l'accès peut rester listé dans le compte
+//                                    Google, l'app peut conseiller de l'y retirer).
 //   - autre action                -> 400 { error: "bad_action" }.
+//   - trop d'appels               -> 429 { error: "too_many_requests" }, avec l'en-tête
+//                                    Retry-After: <secondes>. Deux limites par compte :
+//                                    une lecture (events, compte lié et actif) par minute,
+//                                    5 liaisons (start) par heure. L'app affiche sa copie
+//                                    ou, sans copie, un message neutre (jamais rouge), sans
+//                                    réessayer en rafale.
+//   - panne                       -> 503 { error: "google_unavailable" } (Google ne répond
+//                                    pas ou se dit débordé), 500 { error: "server_error" }
+//                                    (panne de la fonction) : même affichage que pour 429.
 // Au premier lien, seul l'agenda principal est choisi. À la reconnexion, le
 // choix est gardé pour les agendas qui existent encore.
 //
@@ -45,6 +59,8 @@ export const AGENDA_PATH = "/functions/v1/agenda";
 //   online : normal ; error : 500 ; hang : aucune réponse ; down : connexion coupée.
 // Réseau lent : setDelay(ms). Hors-ligne de la PAGE : page.setOffline (chrome.js).
 export const AGENDA_MODES = ["online", "error", "hang", "down"];
+// Actions que la vraie fonction limite (réponse 429) : voir setRateLimit.
+export const LIMITED_ACTIONS = ["events", "start"];
 export const DEFAULT_CALENDARS = [
   { id: "principal", summary: "Agenda principal", primary: true },
   { id: "sport", summary: "Sport", primary: false },
@@ -70,6 +86,8 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
   let mode = "online";
   let delayMs = 0;
   let consentMode = "full";
+  let revocationFails = false;
+  const limits = new Map();      // action -> secondes d'attente annoncées (Retry-After)
   const states = new Map();      // state -> { userId, expiresAt, used }
   const codes = new Map();       // code -> { state, scopes, used }
   const connections = new Map(); // userId -> { status, calendarList, calendars, selected: Set }
@@ -90,11 +108,14 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
   function statusOf(userId) {
     const c = connections.get(userId);
     if (!c) return { linked: false };
+    const readable = c.status === "active" ? c.calendars : [];
     return {
       linked: true, status: c.status, calendarList: c.calendarList,
-      calendars: c.calendars.map((cal) => ({ id: cal.id, summary: cal.summary, primary: cal.primary, selected: c.selected.has(cal.id) })),
+      calendars: readable.map((cal) => ({ id: cal.id, summary: cal.summary, primary: cal.primary, selected: c.selected.has(cal.id) })),
     };
   }
+
+  const tooMany = (action) => [429, { error: "too_many_requests" }, { "retry-after": String(limits.get(action)) }];
 
   function eventsOf(userId, day0) {
     const c = connections.get(userId);
@@ -108,6 +129,7 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
   function act(action, body, userId) {
     switch (action) {
       case "start": {
+        if (limits.has("start")) return tooMany("start");
         const state = token();
         states.set(state, { userId, expiresAt: Date.now() + STATE_TTL_MS, used: false });
         const url = new URL(`${googleOrigin()}${GOOGLE_AUTH_PATH}`);
@@ -137,6 +159,7 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
       case "calendars": {
         const c = connections.get(userId);
         if (!c) return [409, { error: "not_linked" }];
+        if (c.status !== "active") return [409, { error: "needs_reconnect" }];
         if (!Array.isArray(body?.selected) || !body.selected.every((id) => typeof id === "string")) return [400, { error: "bad_calendars" }];
         const ids = new Set(c.calendars.map((cal) => cal.id));
         c.selected = new Set(body.selected.filter((id) => ids.has(id)));
@@ -148,18 +171,22 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
         const c = connections.get(userId);
         if (!c) return [200, { linked: false }];
         if (c.status !== "active") return [200, { linked: true, status: c.status }];
+        if (limits.has("events")) return tooMany("events");
         return [200, { linked: true, status: "active", fetchedAt: new Date().toISOString(), days: eventsOf(userId, day0) }];
       }
-      case "unlink":
+      case "unlink": {
+        // Seul un jeton encore vivant peut rester chez Google sans confirmation.
+        const revoked = !(revocationFails && connections.get(userId)?.status === "active");
         connections.delete(userId);
         for (const [state, entry] of states) if (entry.userId === userId) states.delete(state);
-        return [200, { linked: false }];
+        return [200, { linked: false, revoked }];
+      }
       default:
         return [400, { error: "bad_action" }];
     }
   }
 
-  // Appel de la fonction. `send(status, body)` répond en JSON.
+  // Appel de la fonction. `send(status, body, headers)` répond en JSON.
   async function handleFunction(req, body, userId, send) {
     const action = typeof body?.action === "string" ? body.action : null;
     calls.push({ action, userId: userId ?? null, at: Date.now() });
@@ -170,8 +197,8 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
     if (req.method !== "POST") return send(405, { error: "method_not_allowed" });
     if (!userId) return send(401, { error: "unauthorized" });
     if (!ACTIONS.has(action)) return send(400, { error: "bad_action" });
-    const [status, answer] = act(action, body, userId);
-    return send(status, answer);
+    const [status, answer, headers] = act(action, body, userId);
+    return send(status, answer, headers);
   }
 
   // Faux écran d'accord. Renvoie false si l'adresse n'est pas la sienne.
@@ -215,13 +242,24 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
       if (c) c.status = "needs_reconnect";
     },
     expireStates() { for (const entry of states.values()) entry.expiresAt = 0; },
+    // Limite atteinte : « events » (compte lié et actif) ou « start » répond 429 avec
+    // Retry-After: seconds, jusqu'à setRateLimit(action, null). La fausse fonction ne
+    // compte pas les appels elle-même : les scénarios relisent plusieurs fois par minute.
+    setRateLimit(action, seconds) {
+      if (!LIMITED_ACTIONS.includes(action)) throw new Error(`fausse fonction agenda : action sans limite « ${action} »`);
+      if (seconds === null) return void limits.delete(action);
+      if (!Number.isInteger(seconds) || seconds < 1) throw new Error("fausse fonction agenda : Retry-After en secondes entières (1 ou plus)");
+      limits.set(action, seconds);
+    },
+    // Google ne confirme pas la révocation au prochain « Délier » (revoked: false).
+    failRevocation(on = true) { revocationFails = on; },
     connection(userId) {
       const c = connections.get(userId);
       return c ? { ...c, selected: [...c.selected] } : null;
     },
     reset() {
-      mode = "online"; delayMs = 0; consentMode = "full";
-      for (const m of [states, codes, connections, events]) m.clear();
+      mode = "online"; delayMs = 0; consentMode = "full"; revocationFails = false;
+      for (const m of [states, codes, connections, events, limits]) m.clear();
       calls.length = 0; googleHits.length = 0;
     },
   };

@@ -31,7 +31,7 @@ Le banc ne parle **jamais** à Google.
   - `bad-state` : un state qui n'est pas celui envoyé.
 
   Une autre adresse de retour est refusée (`redirect_uri_mismatch`).
-- **Fausse fonction** `POST /functions/v1/agenda` (`fakeAgenda.js`) : le contrat d'échange (actions `start`, `finish`, `status`, `calendars`, `events`, `unlink`, réponses et codes d'erreur) est écrit en tête du fichier. La vraie fonction et l'app devront le suivre.
+- **Fausse fonction** `POST /functions/v1/agenda` (`fakeAgenda.js`) : le contrat d'échange (actions `start`, `finish`, `status`, `calendars`, `events`, `unlink`, réponses et codes d'erreur, dont `429` avec l'en-tête `Retry-After` quand une limite est atteinte) est écrit en tête du fichier. La vraie fonction et l'app devront le suivre.
 - **Données et pannes** :
   - `fake.agenda.link(userId, …)` : lien déjà fait, comme depuis un autre appareil ;
   - `setEvents(userId, […])` : événements, `day: 0` pour aujourd'hui, `1` pour demain ;
@@ -39,6 +39,8 @@ Le banc ne parle **jamais** à Google.
   - `expireStates()` : states expirés ;
   - `setMode("online" | "error" | "hang" | "down")` : pannes de la fonction seule ;
   - `setDelay(ms)` : fonction lente ;
+  - `setRateLimit("events" | "start", secondes)` : limite atteinte, la fonction répond `429` avec `Retry-After`, jusqu'à `setRateLimit(action, null)` (elle ne compte pas les appels elle-même) ;
+  - `failRevocation()` : Google ne confirme pas la révocation, « Délier » répond `revoked: false` ;
   - le hors-ligne de la page passe par `page.setOffline`.
 - **Appels reçus** : `fake.agenda.calls` et `callsOf(action)` notent chaque appel, même sans réponse. `fake.agenda.googleHits` note chaque passage par le faux écran d'accord.
 
@@ -65,9 +67,9 @@ Avec `BENCH_CAPTURE_DIR=<dossier>` (et `BENCH_CAPTURE_LABEL=avant` ou `apres`), 
 
 `scenarios/menu.js` (v45) vérifie, image par image, le **menu** : un écran touché depuis le menu (Historique, Réglages, Bilan, Ma routine, et Réglages vers Bilan) apparaît menu compris, en un coup. Le menu reste ouvert jusqu'à ce que l'écran d'arrivée soit prêt, puis menu fermé et écran d'arrivée sont dans la même image ; jamais l'écran de départ sans son menu (`checkMenuTransition` dans `frames.js`, testée sans Chrome). Réseau à 0, 150 et 1000 ms (« Chargement… » vers 300 ms, menu compris). Il vérifie aussi l'entrée de l'écran où l'on est déjà, les gestes ignorés pendant l'attente (voile, bouton du menu, Échap, seconde entrée), ce qui est sous le doigt (le menu ou son voile, pas l'écran de dessous), un autre écran qui prend la place (notification, « Fermer »), la lecture en échec, le hors-ligne et « Sauvegarder mes tâches ». Il ne mesure pas l'état « pressé » (`:hover` / `:active` d'iOS). Écrit avant la correction : il échouait sur la v44 (menu refermé au toucher), il passe depuis la v45.
 
-`scenarios/agenda.js` (Agenda Google, publication 1) a été **écrit avant le code de l'app**. Sur la v45, 12 des 13 points échouent : il n'y a ni liaison ni bandeau. Le point 1 (« sans lien ») passe déjà et sert de garde.
+`scenarios/agenda.js` (Agenda Google, publication 1) a été **écrit avant le code de l'app**. Sur la v45, 13 des 14 points échouent : il n'y a ni liaison ni bandeau. Le point 1 (« sans lien ») passe déjà et sert de garde.
 
-Les 13 points sont indépendants, avec un compte neuf chacun. Tous sont joués, puis le scénario échoue avec la liste de ceux qui ont échoué :
+Les 14 points sont indépendants, avec un compte neuf chacun. Tous sont joués, puis le scénario échoue avec la liste de ceux qui ont échoué :
 
 1. sans lien : aucun bandeau, aucun appel ;
 2. lier : retour propre, un seul `finish`, toujours connecté ;
@@ -81,7 +83,8 @@ Les 13 points sont indépendants, avec un compte neuf chacun. Tous sont joués, 
 10. bascule Aujourd'hui / Demain (horloge de la page réglée sur hier 10:00, 19:59, 20:00 et 20:01, toujours dans le passé, pour que le jeton de session reste valable) ;
 11. compte A puis compte B, déconnexion en ligne puis hors-ligne ;
 12. délier ;
-13. choix des agendas.
+13. choix des agendas ;
+14. lecture refusée par la limite du serveur (`429`) : la copie reste affichée, ou un message neutre sans copie ; ni erreur, ni rouge, ni nouvel essai en rafale.
 
 Ses sélecteurs (`#agenda-block`, `.agenda-toggle`, `#agenda-settings`, etc.) forment le **contrat d'interface** que l'app devra suivre. Ils sont écrits en tête du fichier. Les vérifications au-delà de la section Agenda des Réglages n'ont encore jamais tourné : elles s'exécuteront quand l'app existera.
 

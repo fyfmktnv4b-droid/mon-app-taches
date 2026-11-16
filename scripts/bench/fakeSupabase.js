@@ -314,7 +314,7 @@ export async function startServers() {
         if (agenda.handleGoogle(req, url, res)) return undefined;
         throw new Unhandled(`faux Google ${req.method} ${url.pathname}`);
       }
-      if (url.pathname === AGENDA_PATH) return await agenda.handleFunction(req, body, userId, (status, answer) => json(res, status, answer));
+      if (url.pathname === AGENDA_PATH) return await agenda.handleFunction(req, body, userId, (status, answer, headers) => json(res, status, answer, headers));
       if (url.pathname.startsWith("/auth/v1/")) return handleAuth(req, res, url, body, userId);
       if (url.pathname.startsWith("/rest/v1/")) return handleRest(req, res, url, body, userId);
       throw new Unhandled(url.pathname);
