@@ -24,8 +24,10 @@
 //   9. Titres hostiles : affichés comme du TEXTE, aucune balise créée, une
 //      ligne par événement, hauteurs inchangées.
 //  10. Bascule Aujourd'hui / Demain : jour choisi au dépliage (Demain à partir
-//      de 20:00) ; ligne repliée avec le jour écrit, même règle ; jamais de
-//      changement sous les yeux (19:59 -> 20:01 sans changement d'écran).
+//      de 20:00) ; ligne repliée avec le jour écrit, même règle, choisie à
+//      chaque arrivée sur « Aujourd'hui » ; jamais de changement sous les yeux
+//      (19:59 -> 20:01 sans changement d'écran) ; ligne « Aujourd'hui » dépliée
+//      après 20:00 : dépliage sur Demain, et la ligne s'aligne (c'est un geste).
 //  11. Compte A puis compte B (déconnexion en ligne, puis hors-ligne) : rien de
 //      l'agenda de A, ni affiché, ni dans la page, ni dans la base locale.
 //  12. Délier : un seul « unlink », bandeau disparu, copie locale effacée, plus
@@ -653,6 +655,19 @@ export async function run({ page, fake, appOrigin, log }) {
       await closeToMain(page);
       const reopened = await page.evaluate(BLOCK);
       must(/demain/i.test(reopened.summary ?? ""), `après un changement d'écran à 20:01 : « ${reopened.summary} » (Demain attendu)`);
+
+      // Ligne repliée sur « Aujourd'hui » (19:58), dépliée à 20:02 : le dépliage
+      // s'ouvre sur Demain, et la ligne s'aligne sur lui (c'est un geste).
+      const lateFolded = await at("19:58");
+      must(/aujourd'hui/i.test(lateFolded.summary ?? ""), `19:58 : ligne repliée « ${lateFolded.summary} » (Aujourd'hui attendu)`);
+      await page.evaluate(`(globalThis.${CLOCK_KEY} = ${offsetTo("20:02")}, true)`);
+      const lateOpen = await open();
+      must(lateOpen.pressed.join() === "tomorrow" && lateOpen.titles.includes("Train"), `dépliage à 20:02 sur ${lateOpen.pressed.join() || "rien"} (Demain attendu)`);
+      must(/demain/i.test(lateOpen.summary ?? ""), `dépliage à 20:02 : la ligne dit encore « ${lateOpen.summary} »`);
+      await page.tapSelector("#agenda-block .agenda-toggle");
+      await page.waitFor(`${BLOCK}.expanded === "false"`, { timeout: SHORT, label: "le bandeau replié" });
+      const lateRefolded = await page.evaluate(BLOCK);
+      must(/demain/i.test(lateRefolded.summary ?? ""), `replié après le dépliage de 20:02 : « ${lateRefolded.summary} » (Demain attendu)`);
       await setClock(page, null);
     });
 
