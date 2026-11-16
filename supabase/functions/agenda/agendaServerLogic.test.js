@@ -423,7 +423,7 @@ test("logs: only known fields with harmless values, never a title, an address or
 
 test("logs: a known field with a suspicious value is blanked, not written", () => {
   const parsed = JSON.parse(logLine("agenda_unlink", {
-    action: "Rendez-vous chez le médecin", userId: "personne@example.test", outcome: "faux-jeton-acces-ya29.aaaa", kind: { summary: "Dentiste" },
+    action: "Rendez-vous chez le médecin", userId: "personne@example.test", outcome: "faux-jeton-acces.avec.des.points", kind: { summary: "Dentiste" },
     httpStatus: "429 Dentiste", reason: "Dentiste à 9 h", calendars: "deux", ms: Number.NaN, revoked: "oui", keyVersion: 1.5,
   }));
   assert.deepEqual(parsed, {
