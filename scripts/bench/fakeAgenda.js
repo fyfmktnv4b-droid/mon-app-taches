@@ -42,7 +42,12 @@
 //                                    réessayer en rafale.
 //   - panne                       -> 503 { error: "google_unavailable" } (Google ne répond
 //                                    pas ou se dit débordé), 500 { error: "server_error" }
-//                                    (panne de la fonction) : même affichage que pour 429.
+//                                    (panne de la fonction), 503 { error: "auth_unavailable" }
+//                                    (la session n'a pas pu être vérifiée : ce n'est PAS un
+//                                    401) : même affichage que pour 429.
+//   - refus avant toute action    -> 405 { error: "method_not_allowed" } (autre que POST),
+//                                    403 { error: "forbidden_origin" } (page d'un autre
+//                                    site), 400 { error: "bad_request" } (corps illisible).
 // Au premier lien, seul l'agenda principal est choisi. À la reconnexion, le
 // choix est gardé pour les agendas qui existent encore.
 //
