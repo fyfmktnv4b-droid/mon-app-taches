@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  GOOGLE_AUTH_ORIGIN, GOOGLE_AUTH_URL, GOOGLE_CALENDAR_API, GOOGLE_REVOKE_URL, GOOGLE_TIMEOUT_MS, GOOGLE_TOKEN_URL,
+  GOOGLE_AUTH_ORIGIN, GOOGLE_AUTH_URL, GOOGLE_CALENDAR_API, GOOGLE_REVOKE_URL, GOOGLE_BUDGET_MS, GOOGLE_TOKEN_URL,
   GoogleError, classifyGoogleFailure, createGoogleProvider, isTemporary, needsReconnect,
 } from "./googleProvider.js";
 import { PRIMARY_ID, SCOPE_EVENTS, SCOPE_LIST } from "./agendaServerLogic.js";
@@ -19,7 +19,7 @@ const SECRETS = [CONFIG.clientSecret, ACCESS, REFRESH, "faux-code-google"];
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) });
 
 // Faux Google : `answers` est une liste de réponses (ou de fonctions), servies dans l'ordre.
-function fakeGoogle(answers, { timeoutMs } = {}) {
+function fakeGoogle(answers, { budgetMs } = {}) {
   const requests = [];
   const queue = [...answers];
   const fetchFn = async (url, init = {}) => {
@@ -30,7 +30,7 @@ function fakeGoogle(answers, { timeoutMs } = {}) {
     if (!next) throw new Error("faux Google : demande inattendue");
     return typeof next === "function" ? next(url, init) : next;
   };
-  const provider = createGoogleProvider({ ...CONFIG, fetchFn, ...(timeoutMs ? { timeoutMs } : {}) });
+  const provider = createGoogleProvider({ ...CONFIG, fetchFn, ...(budgetMs ? { budgetMs } : {}) });
   return { provider, requests };
 }
 const kind = (expected) => (err) => err instanceof GoogleError && err.kind === expected;
@@ -41,7 +41,7 @@ test("addresses: the consent screen is the one the bench rewrites, and only thre
   assert.equal(GOOGLE_TOKEN_URL, "https://oauth2.googleapis.com/token");
   assert.equal(GOOGLE_REVOKE_URL, "https://oauth2.googleapis.com/revoke");
   assert.equal(GOOGLE_CALENDAR_API, "https://www.googleapis.com/calendar/v3");
-  assert.equal(GOOGLE_TIMEOUT_MS, 4000);
+  assert.equal(GOOGLE_BUDGET_MS, 5000);
   for (const address of [GOOGLE_AUTH_URL, GOOGLE_TOKEN_URL, GOOGLE_REVOKE_URL, GOOGLE_CALENDAR_API]) assert.equal(realGoogleAddresses(address).length, 1, address);
 });
 
@@ -239,14 +239,52 @@ test("Google failures reach the caller with a kind, an HTTP status and a reason,
 
 test("a Google call that never answers is cut after the time limit", async () => {
   // Faux Google qui n'obéit qu'au signal d'arrêt…
-  const obedient = fakeGoogle([(url, init) => new Promise((_, ko) => init.signal.addEventListener("abort", () => ko(new DOMException("arrêté", "AbortError"))))], { timeoutMs: 30 });
+  const obedient = fakeGoogle([(url, init) => new Promise((_, ko) => init.signal.addEventListener("abort", () => ko(new DOMException("arrêté", "AbortError"))))], { budgetMs: 30 });
   const t0 = Date.now();
   await assert.rejects(obedient.provider.refreshAccessToken(REFRESH), kind("timeout"));
   assert.ok(Date.now() - t0 < 1000);
   // … et un autre qui l'ignore complètement : le délai coupe quand même.
-  const deaf = fakeGoogle([() => new Promise(() => {})], { timeoutMs: 30 });
+  const deaf = fakeGoogle([() => new Promise(() => {})], { budgetMs: 30 });
   await assert.rejects(deaf.provider.listCalendars(ACCESS), kind("timeout"));
   assert.equal(isTemporary("timeout"), true);
+});
+
+// Réponse de Google qui arrive après `ms` millisecondes.
+const late = (ms, status, body) => () => new Promise((ok) => setTimeout(() => ok(json(status, body)), ms));
+
+test("one time budget for a whole read: the requests made through withBudget() share it, they do not get it each", async () => {
+  // Budget 100 ms, chaque réponse en 60 ms : la première passe, la deuxième
+  // finirait à 120 ms et est coupée. Avec 100 ms par demande, les deux passaient.
+  const { provider } = fakeGoogle([
+    late(60, 200, { access_token: ACCESS, scope: "x" }),
+    late(60, 200, { items: [] }),
+  ], { budgetMs: 100 });
+  const read = provider.withBudget();
+  await read.refreshAccessToken(REFRESH);
+  await assert.rejects(read.listCalendars(ACCESS), kind("timeout"));
+});
+
+test("one time budget: the pages of one list share it too", async () => {
+  const { provider } = fakeGoogle([
+    late(60, 200, { items: [], nextPageToken: "page-2" }),
+    late(60, 200, { items: [] }),
+  ], { budgetMs: 100 });
+  const window = { timeMin: "2026-11-16T00:00:00Z", timeMax: "2026-11-17T00:00:00Z" };
+  await assert.rejects(provider.withBudget().listEvents(ACCESS, "agenda@example.test", window), kind("timeout"));
+});
+
+test("one time budget: once spent, no request is even sent; a new withBudget() starts afresh", async () => {
+  const google = fakeGoogle([
+    () => new Promise(() => {}),
+    late(10, 200, { access_token: ACCESS, scope: "x" }),
+  ], { budgetMs: 30 });
+  const first = google.provider.withBudget();
+  await assert.rejects(first.refreshAccessToken(REFRESH), kind("timeout"));
+  await assert.rejects(first.listCalendars(ACCESS), kind("timeout"));
+  assert.equal(google.requests.length, 1, "rien n'est envoyé une fois le budget épuisé");
+  const second = google.provider.withBudget();
+  assert.equal((await second.refreshAccessToken(REFRESH)).accessToken, ACCESS);
+  assert.equal(second.authUrl("s".repeat(43)), google.provider.authUrl("s".repeat(43)));
 });
 
 test("revocation: the token goes in the body of one POST; only a 200 counts as revoked", async () => {
@@ -260,7 +298,7 @@ test("revocation: the token goes in the body of one POST; only a 200 counts as r
   assert.equal((await fakeGoogle([json(400, { error: "invalid_token" })]).provider.revoke(REFRESH)), false);
   assert.equal((await fakeGoogle([json(200, "")]).provider.revoke(REFRESH)), true, "corps vide accepté");
   await assert.rejects(fakeGoogle([json(503, "")]).provider.revoke(REFRESH), kind("unavailable"));
-  await assert.rejects(fakeGoogle([() => new Promise(() => {})], { timeoutMs: 30 }).provider.revoke(REFRESH), kind("timeout"));
+  await assert.rejects(fakeGoogle([() => new Promise(() => {})], { budgetMs: 30 }).provider.revoke(REFRESH), kind("timeout"));
   const none = fakeGoogle([]);
   for (const bad of ["", null, undefined, 12]) await assert.rejects(none.provider.revoke(bad), kind("bad_request"));
   assert.equal(none.requests.length, 0);

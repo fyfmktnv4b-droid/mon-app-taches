@@ -29,7 +29,13 @@
 //     en-tête Authorization ou corps de la demande ;
 //   - on ne demande à Google que les champs utiles : ni description, ni lieu,
 //     ni adresses des invités ;
-//   - chaque demande est coupée après `timeoutMs` (4 s) ;
+//   - un budget de temps de `budgetMs` (5 s) pour TOUT ce que demande un même
+//     appel de la fonction : withBudget() rend les mêmes méthodes, qui
+//     partagent une seule échéance (jeton, puis événements, pages comprises).
+//     Une demande en cours est coupée à l'échéance ; après, plus rien n'est
+//     envoyé. But : rester sous les 6 s où l'app abandonne ; la base et la
+//     vérification de la session s'ajoutent à ces 5 s (temps non mesuré).
+//     Appelée directement (sans withBudget), chaque méthode a son propre budget ;
 //   - une erreur ne porte qu'une sorte (kind), un code HTTP et une raison
 //     courte : jamais un jeton, jamais le texte renvoyé par Google.
 import { REQUESTED_SCOPES } from "./agendaServerLogic.js";
@@ -39,7 +45,7 @@ export const GOOGLE_AUTH_URL = `${GOOGLE_AUTH_ORIGIN}/o/oauth2/v2/auth`;
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 export const GOOGLE_CALENDAR_API = "https://www.googleapis.com/calendar/v3";
-export const GOOGLE_TIMEOUT_MS = 4000;
+export const GOOGLE_BUDGET_MS = 5000;
 
 const CALENDAR_PAGES = 4;
 const EVENT_PAGES = 2;
@@ -97,7 +103,7 @@ function parseJson(text) {
   }
 }
 
-export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetchFn, timeoutMs = GOOGLE_TIMEOUT_MS }) {
+export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetchFn, budgetMs = GOOGLE_BUDGET_MS }) {
   if (typeof fetchFn !== "function") throw new Error("googleProvider : fetchFn manquant");
   if (!filled(clientId, 512)) throw new Error("googleProvider : clientId manquant");
   if (!filled(clientSecret, 512)) throw new Error("googleProvider : clientSecret manquant");
@@ -109,9 +115,12 @@ export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetc
   }
   if (returnUrl?.protocol !== "https:") throw new Error("googleProvider : redirectUri doit être une adresse https");
 
-  // Une demande, coupée après timeoutMs même si le réseau n'obéit pas au
-  // signal d'arrêt. Retourne { status, text }.
-  async function call(endpoint, url, init) {
+  // Une demande, coupée à l'échéance `deadline` (heure en millisecondes) même
+  // si le réseau n'obéit pas au signal d'arrêt. Échéance passée : rien n'est
+  // envoyé. Retourne { status, text }.
+  async function call(endpoint, url, init, deadline) {
+    const timeoutMs = deadline - Date.now();
+    if (!(timeoutMs > 0)) throw new GoogleError(endpoint, "timeout");
     const controller = new AbortController();
     let timer;
     const limit = new Promise((_, refuse) => {
@@ -140,26 +149,26 @@ export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetc
     return new GoogleError(endpoint, kind, { httpStatus: status, reason });
   };
 
-  const postForm = (endpoint, url, fields) => call(endpoint, url, {
+  const postForm = (endpoint, url, fields, deadline) => call(endpoint, url, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(fields).toString(),
-  });
+  }, deadline);
 
-  async function tokenRequest(fields) {
-    const { status, text } = await postForm("token", GOOGLE_TOKEN_URL, { client_id: clientId, client_secret: clientSecret, ...fields });
+  async function tokenRequest(fields, deadline) {
+    const { status, text } = await postForm("token", GOOGLE_TOKEN_URL, { client_id: clientId, client_secret: clientSecret, ...fields }, deadline);
     if (status !== 200) throw failure("token", status, text);
     const body = parseJson(text);
     if (!body || typeof body !== "object" || !filled(body.access_token, 4096)) throw new GoogleError("token", "bad_response", { httpStatus: status });
     return body;
   }
 
-  async function apiGet(path, query, accessToken) {
+  async function apiGet(path, query, accessToken, deadline) {
     if (!filled(accessToken, 4096)) throw new GoogleError("api", "bad_request");
     const { status, text } = await call("api", `${GOOGLE_CALENDAR_API}${path}?${new URLSearchParams(query)}`, {
       method: "GET",
       headers: { authorization: `Bearer ${accessToken}` },
-    });
+    }, deadline);
     if (status !== 200) throw failure("api", status, text);
     const body = parseJson(text);
     const itemsOk = body && typeof body === "object" && (body.items === undefined || Array.isArray(body.items));
@@ -168,11 +177,11 @@ export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetc
   }
 
   // Lit jusqu'à `pages` pages. truncated : il en restait.
-  async function readPages(path, query, accessToken, pages) {
+  async function readPages(path, query, accessToken, pages, deadline) {
     const items = [];
     let pageToken = null;
     for (let page = 0; page < pages; page++) {
-      const answer = await apiGet(path, pageToken ? { ...query, pageToken } : query, accessToken);
+      const answer = await apiGet(path, pageToken ? { ...query, pageToken } : query, accessToken, deadline);
       items.push(...answer.items);
       pageToken = answer.nextPageToken;
       if (!pageToken) break;
@@ -180,21 +189,25 @@ export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetc
     return { items, truncated: pageToken !== null };
   }
 
-  return {
-    // Lien vers l'écran d'accord. Le secret du client n'y figure pas.
-    authUrl(state) {
-      const url = new URL(GOOGLE_AUTH_URL);
-      url.search = new URLSearchParams({
-        client_id: clientId, redirect_uri: redirectUri, response_type: "code",
-        scope: REQUESTED_SCOPES.join(" "), access_type: "offline", prompt: "consent", state,
-      }).toString();
-      return url.href;
-    },
+  // Lien vers l'écran d'accord. Le secret du client n'y figure pas.
+  function authUrl(state) {
+    const url = new URL(GOOGLE_AUTH_URL);
+    url.search = new URLSearchParams({
+      client_id: clientId, redirect_uri: redirectUri, response_type: "code",
+      scope: REQUESTED_SCOPES.join(" "), access_type: "offline", prompt: "consent", state,
+    }).toString();
+    return url.href;
+  }
+
+  // Les méthodes qui parlent à Google. `deadlineOf()` donne l'échéance à
+  // respecter : fixe (withBudget) ou neuve à chaque méthode.
+  const methods = (deadlineOf) => ({
+    authUrl,
 
     // Code rapporté par l'app -> jetons. `scope` : droits réellement accordés.
     async exchangeCode(code) {
       if (!filled(code, 2048)) throw new GoogleError("token", "bad_request");
-      const body = await tokenRequest({ code, grant_type: "authorization_code", redirect_uri: redirectUri });
+      const body = await tokenRequest({ code, grant_type: "authorization_code", redirect_uri: redirectUri }, deadlineOf());
       if (!filled(body.refresh_token, 2048)) throw new GoogleError("token", "no_refresh_token", { httpStatus: 200 });
       if (typeof body.scope !== "string") throw new GoogleError("token", "bad_response", { httpStatus: 200 });
       return { accessToken: body.access_token, refreshToken: body.refresh_token, scope: body.scope };
@@ -203,13 +216,13 @@ export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetc
     // Jeton de reconnexion -> jeton d'accès (valable environ une heure).
     async refreshAccessToken(refreshToken) {
       if (!filled(refreshToken, 2048)) throw new GoogleError("token", "bad_request");
-      const body = await tokenRequest({ refresh_token: refreshToken, grant_type: "refresh_token" });
+      const body = await tokenRequest({ refresh_token: refreshToken, grant_type: "refresh_token" }, deadlineOf());
       return { accessToken: body.access_token, scope: typeof body.scope === "string" ? body.scope : null };
     },
 
     // Liste brute des agendas (à passer à normalizeCalendars).
     async listCalendars(accessToken) {
-      const { items } = await readPages("/users/me/calendarList", { maxResults: PAGE_SIZE, fields: CALENDAR_FIELDS }, accessToken, CALENDAR_PAGES);
+      const { items } = await readPages("/users/me/calendarList", { maxResults: PAGE_SIZE, fields: CALENDAR_FIELDS }, accessToken, CALENDAR_PAGES, deadlineOf());
       return items;
     },
 
@@ -221,16 +234,26 @@ export function createGoogleProvider({ clientId, clientSecret, redirectUri, fetc
       if (!filled(calendarId, 256) || !windowOk) throw new GoogleError("api", "bad_request");
       return readPages(`/calendars/${encodeURIComponent(calendarId)}/events`, {
         singleEvents: "true", orderBy: "startTime", timeMin, timeMax, maxAttendees: "1", maxResults: PAGE_SIZE, fields: EVENT_FIELDS,
-      }, accessToken, EVENT_PAGES);
+      }, accessToken, EVENT_PAGES, deadlineOf());
     },
 
     // true seulement si Google confirme (200). 400 : false. Le reste : erreur.
     async revoke(token) {
       if (!filled(token, 4096)) throw new GoogleError("revoke", "bad_request");
-      const { status, text } = await postForm("revoke", GOOGLE_REVOKE_URL, { token });
+      const { status, text } = await postForm("revoke", GOOGLE_REVOKE_URL, { token }, deadlineOf());
       if (status === 200) return true;
       if (status === 400) return false;
       throw failure("revoke", status, text);
+    },
+  });
+
+  return {
+    ...methods(() => Date.now() + budgetMs),
+    // Les mêmes méthodes, avec UNE échéance pour toutes : budgetMs à partir de
+    // maintenant. agendaHandler.js en prend une par appel de la fonction.
+    withBudget() {
+      const deadline = Date.now() + budgetMs;
+      return methods(() => deadline);
     },
   };
 }

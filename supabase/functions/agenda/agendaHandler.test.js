@@ -162,7 +162,8 @@ function fakeGoogle() {
     token: null,      // { status, body } : réponse forcée de l'adresse du jeton
     api: null,        // { status, body } : réponse forcée de l'API agenda
     hang: false,      // aucune réponse
-    revoke: 200,      // code HTTP de la révocation, ou "throw"
+    delay: 0,         // millisecondes avant chaque réponse
+    revoke: 200,     // code HTTP de la révocation, ou "throw"
     calendars: [{ id: OWNER_ADDRESS, summary: OWNER_ADDRESS, primary: true }, { id: SPORT, summary: "Sport" }],
     events: new Map([[PRIMARY_ID, []], [SPORT, []]]),
     of: (base) => requests.filter((r) => r.base === base),
@@ -175,6 +176,7 @@ function fakeGoogle() {
     const form = typeof init.body === "string" ? Object.fromEntries(new URLSearchParams(init.body)) : null;
     requests.push({ url: String(url), base, query: Object.fromEntries(u.searchParams), method: init.method ?? "GET", headers: init.headers ?? {}, form });
     if (net.hang) return new Promise(() => {});
+    if (net.delay > 0) await new Promise((ok) => setTimeout(ok, net.delay));
     if (base === GOOGLE_TOKEN_URL) {
       if (net.token) return reply(net.token.status, net.token.body);
       if (form.grant_type === "authorization_code") {
@@ -201,14 +203,14 @@ function fakeGoogle() {
   return net;
 }
 
-async function setup({ keys = { 1: KEY_1 }, store = fakeStore(), timeoutMs, at = "2026-11-16T09:00:00.000Z" } = {}) {
+async function setup({ keys = { 1: KEY_1 }, store = fakeStore(), budgetMs, at = "2026-11-16T09:00:00.000Z" } = {}) {
   nowMs = Date.parse(at);
   const auth = fakeAuth();
   const google = fakeGoogle();
   const logs = [];
   const outputs = [];
   const keyring = await importKeyring(keys);
-  const provider = createGoogleProvider({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: REDIRECT, fetchFn: google.fetch, ...(timeoutMs ? { timeoutMs } : {}) });
+  const provider = createGoogleProvider({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: REDIRECT, fetchFn: google.fetch, ...(budgetMs ? { budgetMs } : {}) });
   const handle = createAgendaHandler({ appOrigin: APP, getClaims: auth.getClaims, store, provider, keyring, now, log: (line) => logs.push(line) });
   async function call(body, { session = SESSION_A, origin = APP, method = "POST", headers = {}, raw } = {}) {
     const request = new Request(FUNCTION_URL, {
@@ -498,7 +500,7 @@ test("finish: reconnecting keeps the choice and allows a read at once; without t
 });
 
 test("finish: Google down or silent — 503, nothing linked", async () => {
-  const t = await setup({ timeoutMs: 30 });
+  const t = await setup({ budgetMs: 30 });
   t.google.token = { status: 500, body: "panne" };
   assert.deepEqual(answer((await t.link()).finish), [503, { error: "google_unavailable" }]);
   t.google.token = null;
@@ -717,7 +719,7 @@ test("events: nothing chosen — an empty answer, without reading any calendar",
 });
 
 test("events: Google slow, down or over quota — 503, the link stays, and the next try waits its minute", async () => {
-  const t = await setup({ timeoutMs: 30 });
+  const t = await setup({ budgetMs: 30 });
   await t.link();
   for (const api of [{ status: 500, body: "panne" }, { status: 429, body: {} }, { status: 403, body: { error: { errors: [{ reason: "userRateLimitExceeded" }] } } }]) {
     t.google.api = api;
@@ -731,6 +733,19 @@ test("events: Google slow, down or over quota — 503, the link stays, and the n
   assert.equal(t.row().status, "active");
   t.google.hang = false;
   assert.equal(await t.storedToken(), REFRESH);
+});
+
+test("events: Google gets one time budget for the whole read (jeton + événements), not one per request; each call to the function gets a new one", async () => {
+  // Budget 100 ms, chaque réponse de Google en 60 ms : jeton (60) + événements
+  // (60) = 120 ms, la lecture est coupée. Avec 100 ms par demande, elle passait.
+  const t = await setup({ budgetMs: 100 });
+  await t.link();
+  t.google.delay = 60;
+  assert.deepEqual(answer(await t.read()), [503, { error: "google_unavailable" }]);
+  assert.match(t.logs.at(-1), /timeout/);
+  nowMs += MINUTE;
+  t.google.delay = 30;
+  assert.equal((await t.read()).status, 200, "nouvel appel, nouveau budget");
 });
 
 test("events: one failing calendar fails the whole read — never a half answer", async () => {
@@ -791,7 +806,7 @@ test("unlink: the token is revoked at Google (in the request body), then the lin
 
 test("unlink: Google down, silent or refusing — the link is erased all the same, and the answer says « revoked: false »", async () => {
   for (const breakGoogle of [(g) => { g.revoke = 503; }, (g) => { g.revoke = 400; }, (g) => { g.revoke = "throw"; }, (g) => { g.hang = true; }]) {
-    const t = await setup({ timeoutMs: 30 });
+    const t = await setup({ budgetMs: 30 });
     await t.link();
     breakGoogle(t.google);
     assert.deepEqual(answer(await t.call({ action: "unlink" })), [200, { linked: false, revoked: false }]);
@@ -876,7 +891,7 @@ test("the real function and the bench's fake function answer alike in the same s
 // --- Rien de secret ne sort -----------------------------------------------------
 
 test("no token, key, secret, state, code, title or address in any log line; no token, key or secret in any answer", async () => {
-  const t = await setup({ timeoutMs: 30 });
+  const t = await setup({ budgetMs: 30 });
   const { state } = await t.link();
   t.google.events.set(PRIMARY_ID, [event("e1", "Rendez-vous chez le dentiste", `${DAY}T09:00`, `${DAY}T09:30`)]);
   await t.call({ action: "status" });

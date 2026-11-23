@@ -155,9 +155,10 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
   const chosen = (row) => (Array.isArray(row.selected_calendars) ? row.selected_calendars : [])
     .filter((id) => typeof id === "string" && id !== "").slice(0, MAX_SELECTED_CALENDARS);
 
-  async function revokeQuietly(token, userId, action) {
+  // `google` : le fournisseur avec le budget de temps de CET appel (withBudget).
+  async function revokeQuietly(google, token, userId, action) {
     try {
-      await provider.revoke(token);
+      await google.revoke(token);
     } catch (err) {
       note("agenda_revoke", { action, userId, outcome: "revoke_failed", kind: err?.kind });
     }
@@ -166,7 +167,7 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
   // Déchiffre le jeton de reconnexion, demande un jeton d'accès à Google, puis
   // fait `work(jeton d'accès)`. Si Google dit que le lien est mort, la ligne
   // passe « à reconnecter » (jeton effacé) et RECONNECT est rendu.
-  async function withAccess(userId, row, action, work) {
+  async function withAccess(google, userId, row, action, work) {
     const owner = { userId };
     const refreshToken = await decryptToken(keyring, row.refresh_token_enc, row.key_version, owner);
     if (needsReencrypt(keyring, row.key_version)) {
@@ -180,7 +181,7 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
       }
     }
     try {
-      const { accessToken } = await provider.refreshAccessToken(refreshToken);
+      const { accessToken } = await google.refreshAccessToken(refreshToken);
       return await work(accessToken);
     } catch (err) {
       if (!(err instanceof GoogleError) || !needsReconnect(err.kind)) throw err;
@@ -192,23 +193,23 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
 
   // Agendas du compte, lus chez Google à l'instant (jamais rangés en base).
   // Sans le droit « liste des agendas » : l'agenda principal seul, sans appel.
-  async function liveCalendars(userId, row, action) {
+  async function liveCalendars(google, userId, row, action) {
     if (!hasListRight(row)) return normalizeCalendars(null, { calendarList: false });
-    const items = await withAccess(userId, row, action, (accessToken) => provider.listCalendars(accessToken));
+    const items = await withAccess(google, userId, row, action, (accessToken) => google.listCalendars(accessToken));
     return items === RECONNECT ? RECONNECT : normalizeCalendars(items, { calendarList: true });
   }
 
   // Lit chaque agenda choisi. gone : ceux que Google ne connaît plus. Une
   // autre panne sur un seul agenda fait échouer toute la lecture : jamais une
   // réponse à moitié remplie, qui ferait croire à une journée vide.
-  async function readCalendars(accessToken, ids, window) {
+  async function readCalendars(google, accessToken, ids, window) {
     const calendars = [];
     const gone = [];
     let dead = null;
     let broken = null;
     for (let first = 0; first < ids.length; first += READ_BATCH) {
       const batch = ids.slice(first, first + READ_BATCH);
-      const results = await Promise.allSettled(batch.map((id) => provider.listEvents(accessToken, id, window)));
+      const results = await Promise.allSettled(batch.map((id) => google.listEvents(accessToken, id, window)));
       results.forEach((result, index) => {
         if (result.status === "fulfilled") calendars.push({ calendarId: batch[index], items: result.value.items });
         else if (result.reason instanceof GoogleError && result.reason.kind === "not_found") gone.push(batch[index]);
@@ -222,7 +223,7 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
 
   const actions = {
     // « Lier » : un state neuf (seule son empreinte est rangée) et le lien vers Google.
-    async start({ userId }) {
+    async start({ userId, google }) {
       const at = now();
       try {
         await store.purgeStates(new Date(at.getTime() - DAY_MS).toISOString());
@@ -233,12 +234,12 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
       if (!limit.allowed) return tooMany(limit.retryAfterSeconds);
       const state = newState();
       await store.insertState({ stateHash: await hashState(state), userId });
-      return ok({ url: provider.authUrl(state) });
+      return ok({ url: google.authUrl(state) });
     },
 
     // Retour de Google : le state est réservé (une seule fois), le code échangé
     // contre les jetons, le jeton de reconnexion rangé chiffré.
-    async finish({ userId, body }) {
+    async finish({ userId, body, google }) {
       const { code, state } = body;
       if (!isPlausibleState(state)) return fail(400, "bad_state");
       if (typeof code !== "string" || code === "" || code.length > MAX_CODE_LENGTH) return fail(400, "bad_code");
@@ -249,7 +250,7 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
 
       let tokens;
       try {
-        tokens = await provider.exchangeCode(code);
+        tokens = await google.exchangeCode(code);
       } catch (err) {
         const refusedCode = err instanceof GoogleError && ["invalid_grant", "rejected", "bad_request"].includes(err.kind);
         if (refusedCode) return fail(400, "bad_code", { log: { kind: err.kind, reason: err.reason } });
@@ -259,7 +260,7 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
       if (!rights.events) {
         // Sans les événements, rien à afficher : pas de lien, et l'accès tout
         // juste accordé (la liste seule) est rendu à Google.
-        await revokeQuietly(tokens.refreshToken, userId, "finish");
+        await revokeQuietly(google, tokens.refreshToken, userId, "finish");
         return fail(400, "events_scope_refused");
       }
       try {
@@ -276,38 +277,38 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
         return ok({ linked: true, status: "active", calendarList: rights.calendarList }, { keyVersion, calendars: selected.length });
       } catch (err) {
         // Le jeton n'a pas pu être rangé : il ne doit pas rester valable sans que personne le sache.
-        await revokeQuietly(tokens.refreshToken, userId, "finish");
+        await revokeQuietly(google, tokens.refreshToken, userId, "finish");
         throw err;
       }
     },
 
-    async status({ userId }) {
+    async status({ userId, google }) {
       const row = await store.loadConnection(userId);
       if (!row) return ok({ linked: false }, { outcome: "not_linked" });
       const calendarList = hasListRight(row);
       const toReconnect = ok({ linked: true, status: "needs_reconnect", calendarList, calendars: [] }, { outcome: "needs_reconnect" });
       if (!isActive(row)) return toReconnect;
-      const calendars = await liveCalendars(userId, row, "status");
+      const calendars = await liveCalendars(google, userId, row, "status");
       if (calendars === RECONNECT) return toReconnect;
       const { selected, removed } = pruneSelection(chosen(row), calendars);
       if (removed > 0) await store.saveSelection(userId, selected);
       return ok({ linked: true, status: "active", calendarList, calendars: calendarsWithSelection(calendars, selected) }, { calendars: calendars.length, removed });
     },
 
-    async calendars({ userId, body }) {
+    async calendars({ userId, body, google }) {
       const row = await store.loadConnection(userId);
       if (!row) return fail(409, "not_linked");
       if (!isActive(row)) return fail(409, "needs_reconnect");
       const shape = cleanSelection(body.selected, []);
       if (shape.error) return fail(400, shape.error);
-      const calendars = await liveCalendars(userId, row, "calendars");
+      const calendars = await liveCalendars(google, userId, row, "calendars");
       if (calendars === RECONNECT) return fail(409, "needs_reconnect");
       const { selected } = cleanSelection(body.selected, calendars);
       await store.saveSelection(userId, selected);
       return ok({ ok: true, selected }, { calendars: selected.length });
     },
 
-    async events({ userId, body }) {
+    async events({ userId, body, google }) {
       const at = now();
       const asked = { localDate: body.localDate, timeZone: body.timeZone };
       const problem = dateProblem(asked, at);
@@ -332,7 +333,7 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
       let read = { calendars: [], gone: [] };
       if (ids.length > 0) {
         const window = dayWindow(asked.localDate, asked.timeZone);
-        read = await withAccess(userId, row, "events", (accessToken) => readCalendars(accessToken, ids, window));
+        read = await withAccess(google, userId, row, "events", (accessToken) => readCalendars(google, accessToken, ids, window));
         if (read === RECONNECT) return toReconnect;
       }
       if (read.gone.length > 0) {
@@ -351,12 +352,12 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
 
     // « Délier » : la ligne du compte est effacée même si Google ne répond pas
     // (unlinkFlow) ; revoked dit si Google a confirmé.
-    async unlink({ userId }) {
+    async unlink({ userId, google }) {
       const result = await unlinkFlow({
         userId,
         loadConnection: (id) => store.loadConnection(id),
         decrypt: (row) => decryptToken(keyring, row.refresh_token_enc, row.key_version, { userId }),
-        revoke: (token) => provider.revoke(token),
+        revoke: (token) => google.revoke(token),
         deleteConnection: (id) => store.deleteConnection(id),
         deleteStates: (id) => store.deleteStates(id),
         log,
@@ -394,8 +395,11 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
     if (!named || !ACTIONS.includes(body.action) || !Object.hasOwn(actions, body.action)) return { userId, result: fail(400, "bad_action") };
 
     const { action } = body;
+    // Un budget de temps pour tout ce que cet appel demande à Google (5 s), pour
+    // rester sous les 6 s où l'app abandonne (la base s'y ajoute).
+    const google = provider.withBudget();
     try {
-      return { userId, action, result: await actions[action]({ userId, body }) };
+      return { userId, action, result: await actions[action]({ userId, body, google }) };
     } catch (err) {
       return { userId, action, result: failure(err) };
     }
