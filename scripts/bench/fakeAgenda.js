@@ -14,13 +14,19 @@
 //                                    autre compte), "state_expired", "bad_code",
 //                                    "events_scope_refused" (case « événements » décochée).
 //   - status                      -> 200 { linked: false }
-//                                    ou { linked: true, status, calendarList,
-//                                         calendars: [{ id, summary, primary, selected }] }
-//                                    « à reconnecter » : calendars = [] (sans jeton, la
-//                                    liste n'est plus lisible).
+//                                    ou { linked: true, status, calendarList, selected: [id] }
+//                                    Ce que sait la base, rien d'autre : JAMAIS de demande
+//                                    à Google, donc jamais google_unavailable. Pas de noms
+//                                    d'agendas (Réglages : « N agendas choisis »).
+//                                    « needs_reconnect » : connu après une lecture qui a
+//                                    trouvé le lien mort ; le choix est gardé.
+//   - calendars (sans selected)   -> 200 { calendarList, calendars: [{ id, summary, primary,
+//                                    selected }] } : écran « Choix des agendas », seul appel
+//                                    qui lit les noms chez Google.
 //   - calendars { selected: [id] }-> 200 { ok: true, selected } (identifiants inconnus
-//                                    ignorés) ; 409 { error: "not_linked" } ou
-//                                    { error: "needs_reconnect" } ; 400 { error: "bad_calendars" }.
+//                                    ignorés) ; 400 { error: "bad_calendars" }.
+//     Les deux formes : 409 { error: "not_linked" } ou { error: "needs_reconnect" },
+//     503 { error: "google_unavailable" }.
 //   - events { localDate, timeZone } -> 200 { linked: false }
 //                                    ou { linked: true, status: "needs_reconnect" }
 //                                    ou { linked: true, status: "active", fetchedAt,
@@ -113,10 +119,13 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
   function statusOf(userId) {
     const c = connections.get(userId);
     if (!c) return { linked: false };
-    const readable = c.status === "active" ? c.calendars : [];
+    return { linked: true, status: c.status, calendarList: c.calendarList, selected: [...c.selected] };
+  }
+
+  function calendarListOf(c) {
     return {
-      linked: true, status: c.status, calendarList: c.calendarList,
-      calendars: readable.map((cal) => ({ id: cal.id, summary: cal.summary, primary: cal.primary, selected: c.selected.has(cal.id) })),
+      calendarList: c.calendarList,
+      calendars: c.calendars.map((cal) => ({ id: cal.id, summary: cal.summary, primary: cal.primary, selected: c.selected.has(cal.id) })),
     };
   }
 
@@ -165,6 +174,7 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
         const c = connections.get(userId);
         if (!c) return [409, { error: "not_linked" }];
         if (c.status !== "active") return [409, { error: "needs_reconnect" }];
+        if (!Object.hasOwn(body ?? {}, "selected")) return [200, calendarListOf(c)];
         if (!Array.isArray(body?.selected) || !body.selected.every((id) => typeof id === "string")) return [400, { error: "bad_calendars" }];
         const ids = new Set(c.calendars.map((cal) => cal.id));
         c.selected = new Set(body.selected.filter((id) => ids.has(id)));

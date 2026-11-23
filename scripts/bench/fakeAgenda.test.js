@@ -90,9 +90,13 @@ test("full consent: link, status, then the same code and state are refused a sec
   assert.equal(`${back.origin}${back.pathname}`, `${fake.appOrigin}${AGENDA_RETURN_PATH}`);
   assert.equal(finish.status, 200);
   assert.deepEqual(finish.json, { linked: true, status: "active", calendarList: true });
+  // status : ce que sait la base, sans les noms des agendas.
   const status = await agenda({ action: "status" });
-  assert.equal(status.json.linked, true);
-  assert.deepEqual(status.json.calendars.map((c) => [c.id, c.primary, c.selected]), [["principal", true, true], ["sport", false, false]]);
+  assert.deepEqual(status.json, { linked: true, status: "active", calendarList: true, selected: ["principal"] });
+  // Les noms : seulement par « calendars » sans choix (écran « Choix des agendas »).
+  const list = await agenda({ action: "calendars" });
+  assert.equal(list.json.calendarList, true);
+  assert.deepEqual(list.json.calendars.map((c) => [c.id, c.summary, c.primary, c.selected]), [["principal", "Agenda principal", true, true], ["sport", "Sport", false, false]]);
   const replay = await agenda({ action: "finish", code: back.searchParams.get("code"), state: back.searchParams.get("state") });
   assert.deepEqual([replay.status, replay.json.error], [400, "bad_state"]);
   assert.equal(fake.agenda.connection(user.id).status, "active");
@@ -104,7 +108,9 @@ test("partial consent, calendar list refused: linked to the main agenda only", (
   const { finish } = await linkThroughGoogle(fake, agenda, "partial-list");
   assert.deepEqual(finish.json, { linked: true, status: "active", calendarList: false });
   const status = await agenda({ action: "status" });
-  assert.deepEqual(status.json.calendars.map((c) => c.id), ["principal"]);
+  assert.deepEqual(status.json, { linked: true, status: "active", calendarList: false, selected: ["principal"] });
+  const list = await agenda({ action: "calendars" });
+  assert.deepEqual([list.json.calendarList, list.json.calendars.map((c) => c.id)], [false, ["principal"]]);
 }));
 
 test("partial consent, events refused: nothing is linked", () => withServers(async (fake) => {
@@ -193,9 +199,12 @@ test("events when not linked, or with a dead token; unlink forgets everything", 
   fake.agenda.link(user.id);
   fake.agenda.killToken(user.id);
   assert.deepEqual((await agenda({ action: "events", localDate: today, timeZone: "Europe/Paris" })).json, { linked: true, status: "needs_reconnect" });
-  // À reconnecter : la liste des agendas n'est plus lisible (plus de jeton), le choix non plus.
+  // À reconnecter : status le dit (la base le sait) et garde le choix ; la liste
+  // des agendas n'est plus lisible (plus de jeton), le choix ne se change plus.
   const dead = await agenda({ action: "status" });
-  assert.deepEqual([dead.json.status, dead.json.calendars], ["needs_reconnect", []]);
+  assert.deepEqual(dead.json, { linked: true, status: "needs_reconnect", calendarList: true, selected: ["principal"] });
+  const list = await agenda({ action: "calendars" });
+  assert.deepEqual([list.status, list.json], [409, { error: "needs_reconnect" }]);
   const choice = await agenda({ action: "calendars", selected: ["principal"] });
   assert.deepEqual([choice.status, choice.json], [409, { error: "needs_reconnect" }]);
   // Jeton déjà mort : rien à révoquer chez Google, donc revoked = true.
@@ -211,15 +220,19 @@ test("reconnecting keeps the chosen calendars that still exist", () => withServe
   const { finish } = await linkThroughGoogle(fake, agenda);
   assert.equal(finish.json.status, "active");
   const status = await agenda({ action: "status" });
-  assert.deepEqual(status.json.calendars.filter((c) => c.selected).map((c) => c.id), ["principal", "sport"]);
+  assert.deepEqual(status.json.selected, ["principal", "sport"]);
 }));
 
 test("calendars: refused when not linked or when the choice is not a list", () => withServers(async (fake) => {
   const { user, agenda } = await signedIn(fake);
   assert.deepEqual([(await agenda({ action: "calendars", selected: ["principal"] })).status], [409]);
+  const unlinkedList = await agenda({ action: "calendars" });
+  assert.deepEqual([unlinkedList.status, unlinkedList.json], [409, { error: "not_linked" }]);
   fake.agenda.link(user.id);
-  const bad = await agenda({ action: "calendars", selected: "principal" });
-  assert.deepEqual([bad.status, bad.json.error], [400, "bad_calendars"]);
+  for (const wrong of ["principal", null]) {
+    const bad = await agenda({ action: "calendars", selected: wrong });
+    assert.deepEqual([bad.status, bad.json.error], [400, "bad_calendars"], String(wrong));
+  }
   const unknown = await agenda({ action: "calendars", selected: ["principal", "inconnu"] });
   assert.deepEqual(unknown.json, { ok: true, selected: ["principal"] });
 }));

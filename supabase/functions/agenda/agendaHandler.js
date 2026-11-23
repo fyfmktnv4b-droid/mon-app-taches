@@ -282,23 +282,31 @@ export function createAgendaHandler({ appOrigin, getClaims, store, provider, key
       }
     },
 
-    async status({ userId, google }) {
+    // Ce que sait la BASE, et rien d'autre : jamais de demande à Google (ouvrir
+    // les Réglages ne dépend pas de Google). « À reconnecter » est connu quand
+    // une lecture a trouvé le lien mort. Pas de noms d'agendas : voir calendars.
+    async status({ userId }) {
       const row = await store.loadConnection(userId);
       if (!row) return ok({ linked: false }, { outcome: "not_linked" });
-      const calendarList = hasListRight(row);
-      const toReconnect = ok({ linked: true, status: "needs_reconnect", calendarList, calendars: [] }, { outcome: "needs_reconnect" });
-      if (!isActive(row)) return toReconnect;
-      const calendars = await liveCalendars(google, userId, row, "status");
-      if (calendars === RECONNECT) return toReconnect;
-      const { selected, removed } = pruneSelection(chosen(row), calendars);
-      if (removed > 0) await store.saveSelection(userId, selected);
-      return ok({ linked: true, status: "active", calendarList, calendars: calendarsWithSelection(calendars, selected) }, { calendars: calendars.length, removed });
+      const status = isActive(row) ? "active" : "needs_reconnect";
+      const selected = chosen(row);
+      return ok({ linked: true, status, calendarList: hasListRight(row), selected }, { outcome: status === "active" ? "ok" : "needs_reconnect", calendars: selected.length });
     },
 
+    // Écran « Choix des agendas ». Sans `selected` : la liste lue chez Google à
+    // l'instant, noms compris (les agendas disparus sont retirés du choix).
+    // Avec `selected` : le choix est enregistré.
     async calendars({ userId, body, google }) {
       const row = await store.loadConnection(userId);
       if (!row) return fail(409, "not_linked");
       if (!isActive(row)) return fail(409, "needs_reconnect");
+      if (!Object.hasOwn(body, "selected")) {
+        const calendars = await liveCalendars(google, userId, row, "calendars");
+        if (calendars === RECONNECT) return fail(409, "needs_reconnect");
+        const { selected, removed } = pruneSelection(chosen(row), calendars);
+        if (removed > 0) await store.saveSelection(userId, selected);
+        return ok({ calendarList: hasListRight(row), calendars: calendarsWithSelection(calendars, selected) }, { calendars: calendars.length, removed });
+      }
       const shape = cleanSelection(body.selected, []);
       if (shape.error) return fail(400, shape.error);
       const calendars = await liveCalendars(google, userId, row, "calendars");

@@ -32,8 +32,11 @@
 //      l'agenda de A, ni affiché, ni dans la page, ni dans la base locale.
 //  12. Délier : un seul « unlink », bandeau disparu, copie locale effacée, plus
 //      aucun appel ensuite.
-//  13. Choix des agendas : enregistré sans redessin, confirmation ; échec : la
-//      case reprend son état, pas de confirmation.
+//  13. Choix des agendas : les Réglages disent « N agendas choisis », sans
+//      noms et sans appel « calendars » ; le bouton du choix (44 px) fait UN
+//      appel « calendars » (la liste, noms compris) ; une case enregistrée sans
+//      redessin, confirmation ; échec : la case reprend son état, pas de
+//      confirmation.
 //  14. Lecture refusée par la limite du serveur (429, Retry-After) : avec une
 //      copie, elle reste affichée (« copie de HH:MM ») ; sans copie (autre
 //      appareil dans la même minute), un message neutre. Aucune erreur, pas de
@@ -49,8 +52,11 @@
 //   .agenda-note (message neutre, visible dans la ligne repliée, quand il n'y a
 //   rien à montrer : lecture refusée ou impossible, sans copie).
 //   Réglages : #agenda-settings ; #agenda-link, #agenda-link-hint, #agenda-reconnect,
-//   #agenda-unlink, #agenda-status (role="status"), #agenda-calendars avec
-//   input[type=checkbox][data-calendar-id], #agenda-calendars-status.
+//   #agenda-unlink, #agenda-status (role="status"), #agenda-calendars-count
+//   (« N agendas choisis », d'après status, sans noms), #agenda-calendars-open
+//   (bouton qui ouvre le choix et fait l'appel « calendars » sans choix),
+//   #agenda-calendars avec input[type=checkbox][data-calendar-id],
+//   #agenda-calendars-status.
 // Le banc ne parle jamais à Google : voir fakeGoogle.js et fakeAgenda.js.
 import { randomUUID } from "node:crypto";
 import { AGENDA_RETURN_PATH } from "../fakeGoogle.js";
@@ -766,23 +772,33 @@ export async function run({ page, fake, appOrigin, log }) {
     });
 
     // 13. Choix des agendas.
-    await point(13, "choix des agendas : sans redessin, confirmation ; échec : retour en arrière", async () => {
+    await point(13, "choix des agendas : « N agendas choisis » sans noms, liste à l'ouverture ; sans redessin, confirmation ; échec : retour en arrière", async () => {
       const { user } = await freshSession(ctx, "p13", { linked: true, events: EVENTS });
       await openSettings(page);
       await agendaSection(page);
+      // Réglages : le nombre seulement (status ne donne pas les noms), et la
+      // liste des agendas n'est pas demandée tant que le choix n'est pas ouvert.
+      await page.waitFor(`/\\b1\\b/.test(document.getElementById("agenda-calendars-count")?.textContent ?? "")`, { timeout: SHORT, label: "« 1 agenda choisi » (#agenda-calendars-count)" });
+      await new Promise((ok) => setTimeout(ok, 500));
+      must(fake.agenda.callsOf("calendars").length === 0, `${fake.agenda.callsOf("calendars").length} appel(s) « calendars » avant d'ouvrir le choix (0 attendu)`);
+      must(!(await page.evaluate(`document.getElementById("agenda-settings")?.textContent ?? ""`)).includes("Sport"), "nom d'agenda affiché dans les Réglages avant d'ouvrir le choix");
+      const opener = await page.evaluate(`(() => { const r = document.getElementById("agenda-calendars-open")?.getBoundingClientRect(); return r ? { w: r.width, h: r.height } : null; })()`);
+      must(opener && opener.w >= MIN_TOUCH && opener.h >= MIN_TOUCH, `bouton du choix des agendas : ${opener ? `${Math.round(opener.w)} × ${Math.round(opener.h)} px` : "absent (#agenda-calendars-open)"}`);
+      await page.tapSelector("#agenda-calendars-open");
       const sport = `#agenda-calendars input[data-calendar-id="sport"]`;
       await page.waitFor(`!!document.querySelector(${q(sport)})`, { timeout: SHORT, label: "la case de l'agenda « Sport »" });
+      must(fake.agenda.callsOf("calendars").length === 1, `${fake.agenda.callsOf("calendars").length} appel(s) « calendars » pour ouvrir le choix (1 attendu)`);
       const statusCalls = fake.agenda.callsOf("status").length;
       const settingsReads = () => fake.entries.filter((e) => e.server === "api" && e.method === "GET" && e.target.includes("/rest/v1/user_settings")).length;
       const reads = settingsReads();
-      await page.evaluate(`(document.getElementById("agenda-settings").__benchMark = 1, true)`);
+      await page.evaluate(`(document.getElementById("agenda-calendars").__benchMark = 1, true)`);
       const label = await page.evaluate(`(() => { const r = document.querySelector(${q(sport)}).closest("label").getBoundingClientRect(); return r.height; })()`);
       must(label >= MIN_TOUCH, `case « Sport » : zone tactile de ${label} px`);
       await page.tapSelector(sport);
       await page.waitFor(`document.getElementById("agenda-calendars-status")?.textContent === ${q(SAVED_SWITCH)}`, { timeout: SHORT, label: "la confirmation « Ce réglage est enregistré. »" });
-      must(fake.agenda.callsOf("calendars").length === 1, `${fake.agenda.callsOf("calendars").length} appel(s) « calendars » (1 attendu)`);
+      must(fake.agenda.callsOf("calendars").length === 2, `${fake.agenda.callsOf("calendars").length} appel(s) « calendars » (2 attendus : la liste, puis le choix)`);
       must(fake.agenda.connection(user.id)?.selected.includes("sport"), "choix non enregistré par le serveur");
-      must(await page.evaluate(`document.getElementById("agenda-settings")?.__benchMark === 1`), "les Réglages ont été redessinés après l'enregistrement");
+      must(await page.evaluate(`document.getElementById("agenda-calendars")?.__benchMark === 1`), "la liste des agendas a été redessinée après l'enregistrement");
       must(fake.agenda.callsOf("status").length === statusCalls && settingsReads() === reads, "les Réglages ont été relus après l'enregistrement");
 
       fake.agenda.setMode("error");

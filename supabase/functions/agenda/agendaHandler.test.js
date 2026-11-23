@@ -525,7 +525,7 @@ test("finish: if the database refuses to store the link, the token is revoked an
   assert.equal(t.row(), null);
 });
 
-// --- status --------------------------------------------------------------------
+// --- status : la base seule, jamais Google ----------------------------------------
 
 test("status: not linked, without calling Google", async () => {
   const t = await setup();
@@ -533,11 +533,65 @@ test("status: not linked, without calling Google", async () => {
   assert.equal(t.google.requests.length, 0);
 });
 
-test("status: the calendars are read live; the main one is called « primary », its address never goes out", async () => {
+test("status: reads the database only — linked, the list right, the chosen calendars — and makes 0 requests to Google", async () => {
   const t = await setup();
   await t.link();
+  await t.call({ action: "calendars", selected: [PRIMARY_ID, SPORT] });
+  const before = t.google.requests.length;
   const res = await t.call({ action: "status" });
-  assert.deepEqual(answer(res), [200, { linked: true, status: "active", calendarList: true, calendars: [
+  assert.deepEqual(answer(res), [200, { linked: true, status: "active", calendarList: true, selected: [PRIMARY_ID, SPORT] }]);
+  assert.equal(t.google.requests.length - before, 0, "status a fait des demandes à Google");
+  assert.ok(!res.text.includes(OWNER_ADDRESS));
+});
+
+test("status: Google down, silent or refusing changes nothing — 200 from the database, 0 requests", async () => {
+  const t = await setup({ budgetMs: 30 });
+  await t.link();
+  const linked = [200, { linked: true, status: "active", calendarList: true, selected: [PRIMARY_ID] }];
+  const before = t.google.requests.length;
+  for (const breakGoogle of [(g) => { g.api = { status: 503, body: "panne" }; }, (g) => { g.token = { status: 500, body: "panne" }; }, (g) => { g.dead = true; }, (g) => { g.hang = true; }]) {
+    breakGoogle(t.google);
+    assert.deepEqual(answer(await t.call({ action: "status" })), linked);
+  }
+  assert.equal(t.google.requests.length - before, 0);
+  assert.deepEqual([t.row().status, await t.storedToken()], ["active", REFRESH]);
+});
+
+test("status: « needs_reconnect » comes from the database (written by a failed read); the choice is kept", async () => {
+  const t = await setup();
+  await t.link();
+  await t.call({ action: "calendars", selected: [PRIMARY_ID, SPORT] });
+  t.google.dead = true;
+  assert.deepEqual((await t.read()).json, { linked: true, status: "needs_reconnect" });
+  const before = t.google.requests.length;
+  assert.deepEqual(answer(await t.call({ action: "status" })), [200, { linked: true, status: "needs_reconnect", calendarList: true, selected: [PRIMARY_ID, SPORT] }]);
+  assert.equal(t.google.requests.length - before, 0);
+});
+
+test("status: without the list right, the main agenda alone, 0 requests", async () => {
+  const t = await setup();
+  t.google.scope = SCOPE_EVENTS;
+  await t.link();
+  const before = t.google.requests.length;
+  assert.deepEqual((await t.call({ action: "status" })).json, { linked: true, status: "active", calendarList: false, selected: [PRIMARY_ID] });
+  assert.equal(t.google.requests.length - before, 0);
+});
+
+test("status: a database failure is a server failure (500), never a Google one", async () => {
+  const t = await setup();
+  await t.link();
+  t.store.failing.add("loadConnection");
+  assert.deepEqual(answer(await t.call({ action: "status" })), [500, { error: "server_error" }]);
+});
+
+// --- calendars : l'écran « Choix des agendas » ------------------------------------
+// Sans `selected` : la liste, lue chez Google (noms compris). Avec : le choix enregistré.
+
+test("calendars, list: read live at Google; the main one is called « primary », its address never goes out", async () => {
+  const t = await setup();
+  await t.link();
+  const res = await t.call({ action: "calendars" });
+  assert.deepEqual(answer(res), [200, { calendarList: true, calendars: [
     { id: PRIMARY_ID, summary: PRIMARY_LABEL, primary: true, selected: true },
     { id: SPORT, summary: "Sport", primary: false, selected: false },
   ] }]);
@@ -546,57 +600,49 @@ test("status: the calendars are read live; the main one is called « primary »,
   assert.equal(list.headers.authorization, `Bearer ${ACCESS}`);
 });
 
-test("status: calendars that no longer exist are removed from the stored choice", async () => {
+test("calendars, list: calendars that no longer exist are removed from the stored choice", async () => {
   const t = await setup();
   await t.link();
   await t.call({ action: "calendars", selected: [PRIMARY_ID, SPORT] });
   t.google.calendars = t.google.calendars.filter((c) => c.id !== SPORT);
-  const res = await t.call({ action: "status" });
+  const res = await t.call({ action: "calendars" });
   assert.deepEqual(res.json.calendars.map((c) => [c.id, c.selected]), [[PRIMARY_ID, true]]);
   assert.deepEqual(t.row().selected_calendars, [PRIMARY_ID]);
 });
 
-test("status: without the list right, the main agenda alone, and Google is not called at all", async () => {
+test("calendars, list: without the list right, the main agenda alone, and Google is not called at all", async () => {
   const t = await setup();
   t.google.scope = SCOPE_EVENTS;
   await t.link();
   const before = t.google.requests.length;
-  assert.deepEqual((await t.call({ action: "status" })).json, { linked: true, status: "active", calendarList: false, calendars: [{ id: PRIMARY_ID, summary: PRIMARY_LABEL, primary: true, selected: true }] });
+  assert.deepEqual((await t.call({ action: "calendars" })).json, { calendarList: false, calendars: [{ id: PRIMARY_ID, summary: PRIMARY_LABEL, primary: true, selected: true }] });
   assert.equal(t.google.requests.length, before);
 });
 
-test("status: a dead token turns the link into « needs_reconnect », and the token is erased", async () => {
-  const t = await setup();
-  await t.link();
-  t.google.dead = true;
-  const dead = { linked: true, status: "needs_reconnect", calendarList: true, calendars: [] };
-  assert.deepEqual(answer(await t.call({ action: "status" })), [200, dead]);
-  assert.deepEqual([t.row().status, t.row().refresh_token_enc], ["needs_reconnect", null]);
-  const before = t.google.requests.length;
-  assert.deepEqual(answer(await t.call({ action: "status" })), [200, dead]);
-  assert.equal(t.google.requests.length, before, "à reconnecter : Google n'est plus appelé");
+test("calendars, list: a dead token (or an access token refused, 401) means 409 « needs_reconnect », and the token is erased", async () => {
+  for (const kill of [(g) => { g.dead = true; }, (g) => { g.api = { status: 401, body: { error: { errors: [{ reason: "authError" }] } } }; }]) {
+    const t = await setup();
+    await t.link();
+    kill(t.google);
+    assert.deepEqual(answer(await t.call({ action: "calendars" })), [409, { error: "needs_reconnect" }]);
+    assert.deepEqual([t.row().status, t.row().refresh_token_enc], ["needs_reconnect", null]);
+    const before = t.google.requests.length;
+    assert.deepEqual(answer(await t.call({ action: "calendars" })), [409, { error: "needs_reconnect" }]);
+    assert.equal(t.google.requests.length, before, "à reconnecter : Google n'est plus appelé");
+  }
 });
 
-test("status: an access token Google refuses (401) also means « needs_reconnect »", async () => {
-  const t = await setup();
-  await t.link();
-  t.google.api = { status: 401, body: { error: { errors: [{ reason: "authError" }] } } };
-  assert.equal((await t.call({ action: "status" })).json.status, "needs_reconnect");
-  assert.equal(t.row().refresh_token_enc, null);
-});
-
-test("status: Google down — 503, and the link stays as it was", async () => {
+test("calendars: Google down — 503 for the list and for saving, and the link stays as it was", async () => {
   const t = await setup();
   await t.link();
   for (const api of [{ status: 503, body: "panne" }, { status: 429, body: {} }, { status: 403, body: { error: { errors: [{ reason: "rateLimitExceeded" }] } } }]) {
     t.google.api = api;
-    assert.deepEqual(answer(await t.call({ action: "status" })), [503, { error: "google_unavailable" }], String(api.status));
+    assert.deepEqual(answer(await t.call({ action: "calendars" })), [503, { error: "google_unavailable" }], `liste, ${api.status}`);
+    assert.deepEqual(answer(await t.call({ action: "calendars", selected: [PRIMARY_ID, SPORT] })), [503, { error: "google_unavailable" }], `choix, ${api.status}`);
   }
-  assert.equal(t.row().status, "active");
+  assert.deepEqual([t.row().status, t.row().selected_calendars], ["active", [PRIMARY_ID]]);
   assert.equal(await t.storedToken(), REFRESH);
 });
-
-// --- calendars -----------------------------------------------------------------
 
 test("calendars: the choice is stored, unknown identifiers are ignored", async () => {
   const t = await setup();
@@ -610,13 +656,14 @@ test("calendars: the choice is stored, unknown identifiers are ignored", async (
 test("calendars: refused when not linked, when to reconnect, or when the choice is not a list of texts", async () => {
   const t = await setup();
   assert.deepEqual(answer(await t.call({ action: "calendars", selected: [PRIMARY_ID] })), [409, { error: "not_linked" }]);
+  assert.deepEqual(answer(await t.call({ action: "calendars" })), [409, { error: "not_linked" }]);
   await t.link();
-  for (const bad of [undefined, "primary", [1], [PRIMARY_ID, null], Array(201).fill("x")]) {
+  for (const bad of [null, "primary", [1], [PRIMARY_ID, null], Array(201).fill("x")]) {
     assert.deepEqual(answer(await t.call({ action: "calendars", selected: bad })), [400, { error: "bad_calendars" }], JSON.stringify(bad)?.slice(0, 40));
   }
   assert.deepEqual(t.row().selected_calendars, [PRIMARY_ID]);
   t.google.dead = true;
-  assert.equal((await t.call({ action: "status" })).json.status, "needs_reconnect");
+  assert.deepEqual(answer(await t.call({ action: "calendars" })), [409, { error: "needs_reconnect" }]);
   assert.deepEqual(answer(await t.call({ action: "calendars", selected: [PRIMARY_ID] })), [409, { error: "needs_reconnect" }]);
 });
 
@@ -781,7 +828,7 @@ test("a token that cannot be decrypted (key missing) is our failure: 500, and th
   const first = await setup({ keys: { 1: KEY_1 } });
   await first.link();
   const t = await setup({ keys: { 1: KEY_2 }, store: first.store });
-  for (const body of [{ action: "events", localDate: DAY, timeZone: ZONE }, { action: "status" }]) {
+  for (const body of [{ action: "events", localDate: DAY, timeZone: ZONE }, { action: "calendars" }]) {
     assert.deepEqual(answer(await t.call(body)), [500, { error: "server_error" }], body.action);
   }
   assert.equal(t.row().status, "active");
@@ -856,6 +903,7 @@ test("the real function and the bench's fake function answer alike in the same s
   same("status sans lien", await t.call({ action: "status" }), await viaFake({ action: "status" }));
   same("events sans lien", await t.read(), await viaFake({ action: "events", localDate: machineDay, timeZone: ZONE }));
   same("calendars sans lien", await t.call({ action: "calendars", selected: [PRIMARY_ID] }), await viaFake({ action: "calendars", selected: ["principal"] }));
+  same("liste des agendas sans lien", await t.call({ action: "calendars" }), await viaFake({ action: "calendars" }));
   same("unlink sans lien", await t.call({ action: "unlink" }), await viaFake({ action: "unlink" }));
   same("mauvais state", await t.call({ action: "finish", code: CODE, state: "A".repeat(43) }), await viaFake({ action: "finish", code: CODE, state: "A".repeat(43) }));
   same("mauvais jour", await t.call({ action: "events", localDate: "2020-01-01", timeZone: ZONE }), await viaFake({ action: "events", localDate: "2020-01-01", timeZone: ZONE }));
@@ -866,6 +914,7 @@ test("the real function and the bench's fake function answer alike in the same s
   t.google.events.set(PRIMARY_ID, [event("e1", "Café", `${DAY}T09:00`, `${DAY}T09:30`)]);
   fake.control.setEvents(USER_A, [{ id: "e1", calendarId: "principal", day: 0, start: "09:00", end: "09:30", title: "Café" }]);
   sameShape("status lié", await t.call({ action: "status" }), await viaFake({ action: "status" }));
+  sameShape("liste des agendas", await t.call({ action: "calendars" }), await viaFake({ action: "calendars" }));
   sameShape("calendars", await t.call({ action: "calendars", selected: [PRIMARY_ID, SPORT, "inconnu"] }), await viaFake({ action: "calendars", selected: ["principal", "sport", "inconnu"] }));
   same("mauvais choix", await t.call({ action: "calendars", selected: "primary" }), await viaFake({ action: "calendars", selected: "principal" }));
   const realRead = await t.read();
@@ -883,8 +932,12 @@ test("the real function and the bench's fake function answer alike in the same s
   fake.control.killToken(USER_A);
   nowMs += MINUTE;
   same("events à reconnecter", await t.read(), await viaFake({ action: "events", localDate: machineDay, timeZone: ZONE }));
-  same("status à reconnecter", await t.call({ action: "status" }), await viaFake({ action: "status" }));
+  // Les identifiants diffèrent (vrais / du banc) : même forme, même état.
+  const [realDead, benchDead] = [await t.call({ action: "status" }), await viaFake({ action: "status" })];
+  sameShape("status à reconnecter", realDead, benchDead);
+  assert.deepEqual([realDead.json.status, benchDead.json.status], ["needs_reconnect", "needs_reconnect"]);
   same("calendars à reconnecter", await t.call({ action: "calendars", selected: [PRIMARY_ID] }), await viaFake({ action: "calendars", selected: ["principal"] }));
+  same("liste des agendas à reconnecter", await t.call({ action: "calendars" }), await viaFake({ action: "calendars" }));
   same("unlink", await t.call({ action: "unlink" }), await viaFake({ action: "unlink" }));
 });
 
