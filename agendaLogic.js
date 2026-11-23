@@ -10,7 +10,7 @@
 // Le contrat avec la fonction serveur est écrit en tête de
 // scripts/bench/fakeAgenda.js ; les textes suivent ceux que le scénario
 // « Agenda » du banc attend. L'app TUTOIE : tous les textes sont au « tu ».
-import { localMinutesOfDay } from "./localDate.js";
+import { localDateString, localMinutesOfDay } from "./localDate.js";
 
 export const EVENING_HOUR = 20; // à partir de 20:00 (heure locale), on montre « Demain »
 export const REFRESH_AFTER_MS = 5 * 60 * 1000; // retour au premier plan : relire au-delà de 5 minutes
@@ -44,9 +44,14 @@ export const dayLabel = (day) => (day === "tomorrow" ? "Demain" : "Aujourd'hui")
 
 // Date locale (AAAA-MM-JJ) du jour montré, d'après la date locale d'aujourd'hui.
 export function dayDateOf(localDate, day) {
+  return shiftDate(localDate, day === "tomorrow" ? 1 : 0);
+}
+
+// La date locale décalée de `days` jours ("" si `localDate` n'est pas AAAA-MM-JJ).
+function shiftDate(localDate, days) {
   if (typeof localDate !== "string" || !LOCAL_DATE.test(localDate)) return "";
   const [year, month, date] = localDate.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, date + (day === "tomorrow" ? 1 : 0))).toISOString().slice(0, 10);
+  return new Date(Date.UTC(year, month - 1, date + days)).toISOString().slice(0, 10);
 }
 
 // --- Textes --------------------------------------------------------------------------
@@ -59,14 +64,22 @@ export function summaryText(day, count) {
   return `${base} · ${count === 0 ? "aucun" : count}`;
 }
 
-// « copie de 08:12 » : l'heure de lecture, dans le fuseau de l'appareil.
-export function copyLabel(fetchedAt, timeZone) {
+// L'heure de lecture de la copie, dans le fuseau de l'appareil :
+//   lue aujourd'hui : « copie de 08:12 » ; hier : « copie d'hier 20:14 » ;
+//   un autre jour : « copie du 14/11 à 11:00 » (jamais présentée comme récente).
+// `localDate` : la date locale d'aujourd'hui (AAAA-MM-JJ), donnée par l'appelant.
+export function copyLabel(fetchedAt, timeZone, localDate) {
   if (typeof fetchedAt !== "string") return "";
   const instant = new Date(fetchedAt);
   if (Number.isNaN(instant.getTime())) return "";
   const minutes = localMinutesOfDay(instant, timeZone);
   const pad = (n) => String(n).padStart(2, "0");
-  return `copie de ${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+  const time = `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+  const readOn = localDateString(instant, timeZone);
+  if (readOn === localDate) return `copie de ${time}`;
+  if (readOn === shiftDate(localDate, -1)) return `copie d'hier ${time}`;
+  const [, month, date] = readOn.split("-");
+  return `copie du ${date}/${month} à ${time}`;
 }
 
 // Minutes d'attente à écrire : les secondes arrondies VERS LE HAUT, 1 au moins.
@@ -123,7 +136,7 @@ export function bannerView({ link, reply = null, copy = null, day, localDate, ti
   const events = known ? eventsOfDay(copy.days, dayDate) : [];
   const summary = summaryText(day, known ? events.length : null);
   // La copie est dite « copie » tant que la lecture du moment n'a pas réussi.
-  const copyText = known && kind !== "ok" ? copyLabel(copy.fetchedAt, timeZone) : "";
+  const copyText = known && kind !== "ok" ? copyLabel(copy.fetchedAt, timeZone, localDate) : "";
 
   let note = "";
   if (reconnect) note = "Google Agenda te demande de te reconnecter.";

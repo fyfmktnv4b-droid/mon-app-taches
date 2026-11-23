@@ -58,11 +58,30 @@ test("summaryText: the day written, then the number; « aucun » for 0; no numbe
   assert.equal(summaryText("today", undefined), "Aujourd'hui dans l'agenda");
 });
 
-test("copyLabel: « copie de HH:MM » in the time zone of the device", () => {
-  assert.equal(copyLabel("2026-11-17T07:12:00Z", PARIS), "copie de 08:12");
-  assert.equal(copyLabel("2026-11-17T07:12:00Z", NEW_YORK), "copie de 02:12");
-  assert.equal(copyLabel("2026-11-17T23:05:00.000Z", PARIS), "copie de 00:05");
-  for (const bad of [undefined, null, "", "hier", "2026-13-45T99:99:99Z", 42]) assert.equal(copyLabel(bad, PARIS), "", String(bad));
+test("copyLabel: « copie de HH:MM » for a copy of today, « copie d'hier HH:MM » for yesterday, in the time zone of the device", () => {
+  assert.equal(copyLabel("2026-11-17T07:12:00Z", PARIS, "2026-11-17"), "copie de 08:12");
+  assert.equal(copyLabel("2026-11-17T07:12:00Z", NEW_YORK, "2026-11-17"), "copie de 02:12");
+  assert.equal(copyLabel("2026-11-17T23:05:00.000Z", PARIS, "2026-11-18"), "copie de 00:05");
+  assert.equal(copyLabel("2026-11-16T19:14:00Z", PARIS, "2026-11-17"), "copie d'hier 20:14");
+  assert.equal(copyLabel("2026-11-30T10:00:00Z", PARIS, "2026-12-01"), "copie d'hier 11:00", "hier à cheval sur deux mois");
+  assert.equal(copyLabel("2026-12-31T10:00:00Z", PARIS, "2027-01-01"), "copie d'hier 11:00", "hier à cheval sur deux années");
+});
+
+test("copyLabel: the day is the LOCAL day of the device, not the UTC day", () => {
+  // 23:30 UTC le 16 = 00:30 le 17 à Paris : une copie d'AUJOURD'HUI pour qui est à Paris le 17.
+  assert.equal(copyLabel("2026-11-16T23:30:00Z", PARIS, "2026-11-17"), "copie de 00:30");
+  // Le même instant à New York (18:30 le 16) : une copie d'hier pour qui y est le 17.
+  assert.equal(copyLabel("2026-11-16T23:30:00Z", NEW_YORK, "2026-11-17"), "copie d'hier 18:30");
+});
+
+test("copyLabel: any other day is written with its date, never passed off as today or yesterday", () => {
+  assert.equal(copyLabel("2026-11-14T10:00:00Z", PARIS, "2026-11-17"), "copie du 14/11 à 11:00");
+  assert.equal(copyLabel("2026-11-19T10:00:00Z", PARIS, "2026-11-17"), "copie du 19/11 à 11:00", "horloge revenue en arrière");
+  for (const badDate of [undefined, null, "", "hier", "2026-11"]) assert.equal(copyLabel("2026-11-17T07:12:00Z", PARIS, badDate), "copie du 17/11 à 08:12", String(badDate));
+});
+
+test("copyLabel: an unreadable reading date gives nothing", () => {
+  for (const bad of [undefined, null, "", "hier", "2026-13-45T99:99:99Z", 42]) assert.equal(copyLabel(bad, PARIS, "2026-11-17"), "", String(bad));
 });
 
 const ev = (id, start, title, extra = {}) => ({ id, calendarId: "principal", start, end: "23:59", title, ...extra });
@@ -117,6 +136,13 @@ test("bannerView: linked, fresh answer — count, events sorted, no copy label, 
 test("bannerView: linked, local copy shown while nothing was read yet — « copie de HH:MM »", () => {
   const v = remember(view({ reply: null }));
   assert.deepEqual([v.summary, v.copy, v.note], ["Aujourd'hui dans l'agenda · 2", "copie de 08:12", ""]);
+});
+
+test("bannerView: a copy read yesterday says so — « copie d'hier HH:MM » — and still shows the day it holds", () => {
+  const yesterdayCopy = { fetchedAt: "2026-11-16T19:14:00Z", days: { "2026-11-16": [ev("a", "09:00", "Hier")], "2026-11-17": [ev("b", "10:00", "Aujourd'hui")] } };
+  const v = remember(view({ copy: yesterdayCopy, reply: { kind: "unavailable" } }));
+  assert.deepEqual([v.summary, v.copy, v.note], ["Aujourd'hui dans l'agenda · 1", "copie d'hier 20:14", ""]);
+  assert.deepEqual(v.events.map((e) => e.title), ["Aujourd'hui"]);
 });
 
 test("bannerView: a refused, failed or offline read keeps the copy on screen, with no error note", () => {
