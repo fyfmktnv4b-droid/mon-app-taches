@@ -13,6 +13,7 @@ configuration git.
 
 ## Versions
 - Si un fichier de l'app (ceux de `ASSETS`, dans `service-worker.js`) change : `CACHE_VERSION` (`service-worker.js`) et `APP_VERSION` (`version.js`) montent **ensemble** de 1. `versionSync.test.js` vérifie l'égalité.
+- `DB_VERSION` (`storage.js`) ne redescend jamais, même lors d'un retour en arrière : une base déjà ouverte en version plus haute refuserait de s'ouvrir.
 
 ## Tests
 - Écrire ou adapter les tests, puis lancer `node --test` : tout doit être vert.
