@@ -1,0 +1,364 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  EVENING_HOUR, REFRESH_AFTER_MS, REQUEST_TIMEOUT_MS, GOOGLE_AUTH_ORIGIN,
+  dayToShow, dayLabel, dayDateOf, summaryText, copyLabel, eventsOfDay, bannerView, classifyReply, retryAfterSeconds, waitMinutes,
+  shouldRead, calendarsCountText, parseReturn, linkMessage, isGoogleAuthUrl, LINK_HINT,
+} from "./agendaLogic.js";
+import { GOOGLE_AUTH_ORIGIN as SERVER_GOOGLE_AUTH_ORIGIN, GOOGLE_AUTH_URL as SERVER_GOOGLE_AUTH_URL } from "./supabase/functions/agenda/googleProvider.js";
+import { isPlausibleState } from "./supabase/functions/agenda/agendaServerLogic.js";
+
+const PARIS = "Europe/Paris";
+const NEW_YORK = "America/New_York";
+const at = (iso) => new Date(iso);
+const STATE = "A".repeat(43);
+
+// --- Quel jour afficher -----------------------------------------------------------
+
+test("dayToShow: today before 20:00 local, tomorrow from 20:00", () => {
+  assert.equal(EVENING_HOUR, 20);
+  assert.equal(dayToShow(at("2026-11-17T18:59:00Z"), PARIS), "today"); // 19:59 à Paris
+  assert.equal(dayToShow(at("2026-11-17T19:00:00Z"), PARIS), "tomorrow"); // 20:00
+  assert.equal(dayToShow(at("2026-11-17T19:01:00Z"), PARIS), "tomorrow");
+  assert.equal(dayToShow(at("2026-11-16T23:00:00Z"), PARIS), "today"); // minuit passé : nouveau jour
+  assert.equal(dayToShow(at("2026-11-17T23:59:00Z"), PARIS), "today"); // 00:59 le lendemain
+});
+
+test("dayToShow: the time zone decides, not the clock of the server", () => {
+  const instant = at("2026-11-17T19:30:00Z"); // 20:30 à Paris, 14:30 à New York
+  assert.equal(dayToShow(instant, PARIS), "tomorrow");
+  assert.equal(dayToShow(instant, NEW_YORK), "today");
+});
+
+test("dayToShow: daylight-saving changes do not move the 20:00 limit", () => {
+  assert.equal(dayToShow(at("2026-03-28T18:59:00Z"), PARIS), "today"); // 19:59 (heure d'hiver)
+  assert.equal(dayToShow(at("2026-03-28T19:00:00Z"), PARIS), "tomorrow");
+  assert.equal(dayToShow(at("2026-03-29T17:59:00Z"), PARIS), "today"); // 19:59 (heure d'été, 29 mars)
+  assert.equal(dayToShow(at("2026-03-29T18:00:00Z"), PARIS), "tomorrow"); // 20:00
+});
+
+test("dayLabel and dayDateOf", () => {
+  assert.equal(dayLabel("today"), "Aujourd'hui");
+  assert.equal(dayLabel("tomorrow"), "Demain");
+  assert.equal(dayDateOf("2026-11-17", "today"), "2026-11-17");
+  assert.equal(dayDateOf("2026-11-17", "tomorrow"), "2026-11-18");
+  assert.equal(dayDateOf("2026-11-30", "tomorrow"), "2026-12-01");
+  assert.equal(dayDateOf("2026-12-31", "tomorrow"), "2027-01-01");
+  assert.equal(dayDateOf("2028-02-28", "tomorrow"), "2028-02-29");
+});
+
+// --- Ligne repliée, copie, liste ----------------------------------------------------
+
+test("summaryText: the day written, then the number; « aucun » for 0; no number when unknown", () => {
+  assert.equal(summaryText("today", 2), "Aujourd'hui dans l'agenda · 2");
+  assert.equal(summaryText("tomorrow", 1), "Demain dans l'agenda · 1");
+  assert.equal(summaryText("today", 0), "Aujourd'hui dans l'agenda · aucun");
+  assert.equal(summaryText("tomorrow", null), "Demain dans l'agenda");
+  assert.equal(summaryText("today", undefined), "Aujourd'hui dans l'agenda");
+});
+
+test("copyLabel: « copie de HH:MM » in the time zone of the device", () => {
+  assert.equal(copyLabel("2026-11-17T07:12:00Z", PARIS), "copie de 08:12");
+  assert.equal(copyLabel("2026-11-17T07:12:00Z", NEW_YORK), "copie de 02:12");
+  assert.equal(copyLabel("2026-11-17T23:05:00.000Z", PARIS), "copie de 00:05");
+  for (const bad of [undefined, null, "", "hier", "2026-13-45T99:99:99Z", 42]) assert.equal(copyLabel(bad, PARIS), "", String(bad));
+});
+
+const ev = (id, start, title, extra = {}) => ({ id, calendarId: "principal", start, end: "23:59", title, ...extra });
+
+test("eventsOfDay: sorted by start time, then by title; time as HH:MM", () => {
+  const days = { "2026-11-17": [ev("a", "14:30", "Dentiste"), ev("b", "09:00", "Café"), ev("c", "14:30", "Appel"), ev("d", "08:05", "Train")] };
+  assert.deepEqual(eventsOfDay(days, "2026-11-17").map((e) => [e.time, e.title]), [["08:05", "Train"], ["09:00", "Café"], ["14:30", "Appel"], ["14:30", "Dentiste"]]);
+  assert.deepEqual(eventsOfDay(days, "2026-11-17").map((e) => e.id), ["d", "b", "c", "a"]);
+});
+
+test("eventsOfDay: an empty title becomes « (sans titre) »; blanks and line breaks are collapsed to one line", () => {
+  const days = { d: [ev("a", "10:00", ""), ev("b", "10:01", "   "), ev("c", "10:02", null), ev("e", "10:03", "  Réunion\n\n  du   lundi\t ")] };
+  assert.deepEqual(eventsOfDay(days, "d").map((e) => e.title), ["(sans titre)", "(sans titre)", "(sans titre)", "Réunion du lundi"]);
+});
+
+test("eventsOfDay: a hostile title stays plain text, and a very long one is cut with « … »", () => {
+  const days = { d: [ev("a", "10:00", "<img src=x onerror=alert(1)>"), ev("b", "11:00", "A".repeat(5000))] };
+  const [first, second] = eventsOfDay(days, "d");
+  assert.equal(first.title, "<img src=x onerror=alert(1)>");
+  assert.equal(second.title.length, 200);
+  assert.ok(second.title.endsWith("…"));
+});
+
+test("eventsOfDay: a day that is absent, or malformed entries, give nothing to show", () => {
+  assert.deepEqual(eventsOfDay({}, "2026-11-17"), []);
+  assert.deepEqual(eventsOfDay(null, "2026-11-17"), []);
+  assert.deepEqual(eventsOfDay({ d: "pas une liste" }, "d"), []);
+  const days = { d: [null, 7, "x", {}, ev("a", "25:99", "heure fausse"), ev("b", "9:00", "heure courte"), { calendarId: "principal", start: "10:00", title: "sans identifiant" }, ev("ok", "10:00", "Bon")] };
+  assert.deepEqual(eventsOfDay(days, "d").map((e) => e.title), ["Bon"]);
+});
+
+// --- Le bandeau, état par état ---------------------------------------------------------
+
+const TODAY = "2026-11-17";
+const COPY = { fetchedAt: "2026-11-17T07:12:00Z", days: { "2026-11-17": [ev("a", "14:30", "Dentiste"), ev("b", "09:00", "Café")], "2026-11-18": [] } };
+const view = (over = {}) => bannerView({ link: "active", calendarList: true, reply: null, copy: COPY, day: "today", localDate: TODAY, timeZone: PARIS, ...over });
+const ALL_TEXTS = [];
+const remember = (v) => { ALL_TEXTS.push(v.summary, v.copy, v.note); return v; };
+
+test("bannerView: not linked — nothing at all", () => {
+  assert.deepEqual(remember(view({ link: "none" })), { visible: false, summary: "", copy: "", note: "", reconnect: false, events: [] });
+  assert.equal(view({ link: "none", copy: null }).visible, false);
+  assert.equal(view({ link: "active", reply: { kind: "not_linked" } }).visible, false, "une lecture qui trouve le lien défait (autre appareil) cache le bandeau");
+});
+
+test("bannerView: linked, fresh answer — count, events sorted, no copy label, no note", () => {
+  const v = remember(view({ reply: { kind: "ok" } }));
+  assert.deepEqual([v.visible, v.summary, v.copy, v.note, v.reconnect], [true, "Aujourd'hui dans l'agenda · 2", "", "", false]);
+  assert.deepEqual(v.events.map((e) => e.time), ["09:00", "14:30"]);
+});
+
+test("bannerView: linked, local copy shown while nothing was read yet — « copie de HH:MM »", () => {
+  const v = remember(view({ reply: null }));
+  assert.deepEqual([v.summary, v.copy, v.note], ["Aujourd'hui dans l'agenda · 2", "copie de 08:12", ""]);
+});
+
+test("bannerView: a refused, failed or offline read keeps the copy on screen, with no error note", () => {
+  for (const reply of [{ kind: "rate_limited", seconds: 40 }, { kind: "unavailable" }, { kind: "offline" }, { kind: "other" }]) {
+    const v = remember(view({ reply }));
+    assert.deepEqual([v.summary, v.copy, v.note, v.reconnect], ["Aujourd'hui dans l'agenda · 2", "copie de 08:12", "", false], reply.kind);
+  }
+});
+
+test("bannerView: « aucun » only for a day that is in the copy with 0 events", () => {
+  const v = remember(view({ day: "tomorrow", reply: { kind: "ok" } }));
+  assert.equal(v.summary, "Demain dans l'agenda · aucun");
+  assert.deepEqual(v.events, []);
+});
+
+test("bannerView: a day missing from the copy counts as « no copy » — never « aucun »", () => {
+  const yesterdayCopy = { fetchedAt: "2026-11-16T07:12:00Z", days: { "2026-11-16": [ev("a", "09:00", "Hier")], "2026-11-17": [] } };
+  for (const [copy, day, localDate] of [
+    [yesterdayCopy, "tomorrow", "2026-11-18"], // demain 19 : absent
+    [yesterdayCopy, "today", "2026-11-19"],    // copie très ancienne : jour absent
+    [{ fetchedAt: COPY.fetchedAt, days: {} }, "today", TODAY],
+    [{ fetchedAt: COPY.fetchedAt, days: { [TODAY]: "pas une liste" } }, "today", TODAY],
+    [{ fetchedAt: COPY.fetchedAt }, "today", TODAY],
+    [null, "today", TODAY],
+  ]) {
+    const v = remember(view({ copy, day, localDate, reply: null }));
+    assert.ok(!/aucun · aucun|· aucun/.test(v.summary), `« aucun » affiché sans le savoir : ${v.summary}`);
+    assert.doesNotMatch(v.summary, /·/, "aucun nombre quand on ne sait pas");
+    assert.equal(v.copy, "", "pas de « copie de » quand il n'y a pas de copie de ce jour");
+    assert.deepEqual(v.events, []);
+    assert.notEqual(v.note, "", "un message neutre à la place");
+  }
+});
+
+test("bannerView: no copy — a neutral note that says what is going on", () => {
+  const none = { copy: null };
+  assert.equal(remember(view({ ...none, reply: null })).note, "Agenda pas encore lu.");
+  assert.equal(remember(view({ ...none, reply: { kind: "unavailable" } })).note, "Agenda momentanément indisponible.");
+  assert.equal(remember(view({ ...none, reply: { kind: "other" } })).note, "Agenda momentanément indisponible.");
+  assert.equal(remember(view({ ...none, reply: { kind: "offline" } })).note, "Pas de réseau : l'agenda n'est pas disponible pour l'instant.");
+  assert.equal(remember(view({ ...none, reply: { kind: "rate_limited", seconds: 37 } })).note, "Agenda déjà lu à l'instant, nouvel essai dans 1 min.");
+});
+
+test("bannerView: « nouvel essai dans N min » rounds up, 1 at least", () => {
+  const note = (seconds) => view({ copy: null, reply: { kind: "rate_limited", seconds } }).note;
+  assert.equal(note(1), "Agenda déjà lu à l'instant, nouvel essai dans 1 min.");
+  assert.equal(note(60), "Agenda déjà lu à l'instant, nouvel essai dans 1 min.");
+  assert.equal(note(61), "Agenda déjà lu à l'instant, nouvel essai dans 2 min.");
+  assert.equal(note(90), "Agenda déjà lu à l'instant, nouvel essai dans 2 min.");
+  assert.equal(note(0), "Agenda déjà lu à l'instant, nouvel essai dans 1 min.");
+  assert.equal(note(undefined), "Agenda déjà lu à l'instant, nouvel essai dans 1 min.");
+});
+
+test("waitMinutes: seconds rounded up to whole minutes, 1 at least", () => {
+  assert.deepEqual([0, 1, 59, 60, 61, 119, 120, 121, 3600].map(waitMinutes), [1, 1, 1, 1, 2, 2, 2, 3, 60]);
+  for (const bad of [undefined, null, NaN, -4, "x"]) assert.equal(waitMinutes(bad), 1, String(bad));
+});
+
+test("bannerView: to reconnect — the button, a neutral note, and the old copy if it has the day", () => {
+  const v = remember(view({ link: "reconnect", reply: { kind: "needs_reconnect" } }));
+  assert.equal(v.visible, true);
+  assert.equal(v.reconnect, true);
+  assert.equal(v.note, "Google Agenda te demande de te reconnecter.");
+  assert.equal(v.summary, "Aujourd'hui dans l'agenda · 2");
+  const bare = remember(view({ link: "reconnect", copy: null, reply: null }));
+  assert.deepEqual([bare.visible, bare.reconnect, bare.summary, bare.note], [true, true, "Aujourd'hui dans l'agenda", "Google Agenda te demande de te reconnecter."]);
+});
+
+test("bannerView: a read that finds the link dead turns into « to reconnect » even if the status said active", () => {
+  const v = remember(view({ link: "active", reply: { kind: "needs_reconnect" } }));
+  assert.equal(v.reconnect, true);
+});
+
+test("bannerView: the unfolded day is the one given, never recomputed (no clock inside)", () => {
+  assert.match(view({ day: "today" }).summary, /^Aujourd'hui/);
+  assert.match(view({ day: "tomorrow" }).summary, /^Demain/);
+});
+
+test("every text of the app speaks to « tu » and never shows an error word or an exclamation", () => {
+  const messages = [
+    LINK_HINT,
+    ...[{ returned: "denied" }, { returned: "failed" }, { returned: "invalid" },
+      { status: 200, body: { calendarList: true } }, { status: 200, body: { calendarList: false } },
+      { status: 400, body: { error: "events_scope_refused" } }, { status: 400, body: { error: "bad_state" } },
+      { status: 400, body: { error: "state_expired" } }, { status: 400, body: { error: "bad_code" } },
+      { status: 429, body: {}, retryAfter: "90" }, { status: 503, body: { error: "google_unavailable" } },
+      { status: 500, body: {} }, { error: "offline" }, { error: "timeout" }, { status: 401, body: {} }].map(linkMessage),
+    ...[0, 1, 2, 5].map((n) => calendarsCountText(n, true)), calendarsCountText(1, false),
+    ...ALL_TEXTS,
+  ].filter(Boolean);
+  assert.ok(messages.length > 25);
+  for (const text of messages) {
+    assert.doesNotMatch(text, /\b(vous|votre|vos)\b/i, text);
+    assert.doesNotMatch(text, /\b\w+ez\b/i, `forme en « -ez » : ${text}`);
+    assert.doesNotMatch(text, /erreur|échec|!/i, text);
+  }
+});
+
+// --- Lire la réponse de la fonction ----------------------------------------------------
+
+test("classifyReply: what the function answered, in one word", () => {
+  const ok = { linked: true, status: "active", fetchedAt: "2026-11-17T07:12:00.000Z", days: { "2026-11-17": [] } };
+  assert.deepEqual(classifyReply({ status: 200, body: ok }), { kind: "ok" });
+  assert.deepEqual(classifyReply({ status: 200, body: { linked: false } }), { kind: "not_linked" });
+  assert.deepEqual(classifyReply({ status: 200, body: { linked: true, status: "needs_reconnect" } }), { kind: "needs_reconnect" });
+  assert.deepEqual(classifyReply({ status: 409, body: { error: "needs_reconnect" } }), { kind: "needs_reconnect" });
+  assert.deepEqual(classifyReply({ status: 409, body: { error: "not_linked" } }), { kind: "not_linked" });
+  assert.deepEqual(classifyReply({ status: 429, body: { error: "too_many_requests" }, retryAfter: "37" }), { kind: "rate_limited", seconds: 37 });
+  assert.deepEqual(classifyReply({ status: 429, body: { error: "too_many_requests" } }), { kind: "rate_limited", seconds: 60 });
+  for (const status of [500, 503]) assert.deepEqual(classifyReply({ status, body: { error: "google_unavailable" } }), { kind: "unavailable" }, String(status));
+  assert.deepEqual(classifyReply({ status: 503, body: { error: "auth_unavailable" } }), { kind: "unavailable" });
+  assert.deepEqual(classifyReply({ error: "timeout" }), { kind: "unavailable" });
+  assert.deepEqual(classifyReply({ error: "network" }), { kind: "unavailable" });
+  assert.deepEqual(classifyReply({ error: "offline" }), { kind: "offline" });
+});
+
+test("classifyReply: anything else is « other » — a 200 without days is not « ok »", () => {
+  for (const reply of [{ status: 401, body: { error: "unauthorized" } }, { status: 400, body: { error: "bad_date" } }, { status: 200, body: { linked: true, status: "active" } },
+    { status: 200, body: { linked: true, status: "active", days: "x" } }, { status: 200, body: null }, { status: 200, body: "texte" }, {}, undefined, null]) {
+    assert.deepEqual(classifyReply(reply), { kind: "other" }, JSON.stringify(reply));
+  }
+});
+
+test("retryAfterSeconds: whole seconds from the header, 1 to 3600; 60 when unreadable", () => {
+  assert.deepEqual(["37", " 12 ", "1", "3600", "0", "99999"].map(retryAfterSeconds), [37, 12, 1, 3600, 1, 3600]);
+  for (const bad of ["-5", "abc", "", null, undefined, "1.5", "1e3", "12 s", 37]) assert.equal(retryAfterSeconds(bad), 60, String(bad));
+});
+
+// --- Quand relire ------------------------------------------------------------------------
+
+test("shouldRead: never when not linked, offline, busy, or before the end of a Retry-After", () => {
+  const now = at("2026-11-17T09:00:00Z");
+  const base = { linked: true, online: true, now, lastReadAt: null, retryUntil: null, trigger: "enter", busy: false };
+  assert.deepEqual(shouldRead(base), { read: true, reason: "go" });
+  assert.deepEqual(shouldRead({ ...base, linked: false }), { read: false, reason: "not_linked" });
+  assert.deepEqual(shouldRead({ ...base, online: false }), { read: false, reason: "offline" });
+  assert.deepEqual(shouldRead({ ...base, busy: true }), { read: false, reason: "busy" });
+  assert.deepEqual(shouldRead({ ...base, retryUntil: now.getTime() + 1000 }), { read: false, reason: "waiting_retry" });
+  assert.deepEqual(shouldRead({ ...base, retryUntil: now.getTime() }), { read: true, reason: "go" }, "l'attente est finie à l'instant exact");
+  assert.deepEqual(shouldRead({ ...base, retryUntil: now.getTime() - 1 }), { read: true, reason: "go" });
+  assert.deepEqual(shouldRead({ ...base, trigger: "foreground", retryUntil: now.getTime() + 1000 }), { read: false, reason: "waiting_retry" });
+});
+
+test("shouldRead: on entering the app, always (once the rules above are met); on return to the foreground, only after more than 5 minutes", () => {
+  assert.equal(REFRESH_AFTER_MS, 5 * 60 * 1000);
+  const now = at("2026-11-17T09:00:00Z");
+  const base = { linked: true, online: true, now, retryUntil: null, busy: false };
+  const ago = (ms) => now.getTime() - ms;
+  assert.equal(shouldRead({ ...base, trigger: "enter", lastReadAt: ago(1000) }).read, true);
+  assert.equal(shouldRead({ ...base, trigger: "foreground", lastReadAt: ago(4 * 60000 + 59000) }).read, false);
+  assert.deepEqual(shouldRead({ ...base, trigger: "foreground", lastReadAt: ago(4 * 60000 + 59000) }), { read: false, reason: "recent" });
+  assert.equal(shouldRead({ ...base, trigger: "foreground", lastReadAt: ago(5 * 60000) }).read, false, "exactement 5 minutes : pas encore plus");
+  assert.equal(shouldRead({ ...base, trigger: "foreground", lastReadAt: ago(5 * 60000 + 1000) }).read, true);
+  assert.equal(shouldRead({ ...base, trigger: "foreground", lastReadAt: null }).read, true, "jamais lu : on lit");
+  assert.equal(shouldRead({ ...base, trigger: "foreground", lastReadAt: ago(-60000) }).read, true, "horloge revenue en arrière : on relit plutôt que de rester figé");
+  assert.equal(REQUEST_TIMEOUT_MS, 6000);
+});
+
+test("shouldRead: an unknown trigger reads nothing", () => {
+  assert.equal(shouldRead({ linked: true, online: true, now: at("2026-11-17T09:00:00Z"), lastReadAt: null, retryUntil: null, trigger: "peut-être", busy: false }).read, false);
+});
+
+// --- Réglages -------------------------------------------------------------------------------
+
+test("calendarsCountText: « N agendas choisis » without names; the main agenda alone when the list right is missing", () => {
+  assert.equal(calendarsCountText(0, true), "0 agenda choisi");
+  assert.equal(calendarsCountText(1, true), "1 agenda choisi");
+  assert.equal(calendarsCountText(2, true), "2 agendas choisis");
+  assert.equal(calendarsCountText(12, true), "12 agendas choisis");
+  assert.equal(calendarsCountText(1, false), "Agenda principal seulement");
+  assert.equal(calendarsCountText(undefined, true), "");
+  assert.equal(calendarsCountText(-1, true), "");
+});
+
+// --- Retour de Google --------------------------------------------------------------------------
+
+test("parseReturn: the code and the state when the person agreed", () => {
+  assert.deepEqual(parseReturn(`?code=4%2F0AbCd&state=${STATE}&scope=x`), { kind: "granted", code: "4/0AbCd", state: STATE });
+  assert.deepEqual(parseReturn(`code=abc&state=${STATE}`), { kind: "granted", code: "abc", state: STATE });
+});
+
+test("parseReturn: access_denied is a refusal; another Google error is a failure; the state is still required", () => {
+  assert.deepEqual(parseReturn(`?error=access_denied&state=${STATE}`), { kind: "denied", state: STATE });
+  assert.deepEqual(parseReturn(`?error=admin_policy_enforced&state=${STATE}`), { kind: "failed", state: STATE });
+  assert.deepEqual(parseReturn("?error=access_denied"), { kind: "invalid" });
+});
+
+test("parseReturn: anything unusable is « invalid »", () => {
+  const long = "x".repeat(2049);
+  for (const search of ["", "?", null, undefined, 12, "?code=abc", `?state=${STATE}`, `?code=&state=${STATE}`, `?code=abc&state=court`,
+    `?code=abc&state=${STATE}&state=${STATE}`, `?code=a&code=b&state=${STATE}`, `?code=${long}&state=${STATE}`,
+    `?code=abc&error=access_denied&state=${STATE}`, `?code=abc&state=${"é".repeat(43)}`, "?a=b"]) {
+    assert.deepEqual(parseReturn(search), { kind: "invalid" }, String(search));
+  }
+});
+
+test("parseReturn: the state rule is the server's rule", () => {
+  for (const state of [STATE, "a-b_".repeat(10) + "abc", "A".repeat(42), "A".repeat(44), "A".repeat(42) + "=", "A".repeat(42) + " ", ""]) {
+    assert.equal(parseReturn(`?code=abc&state=${encodeURIComponent(state)}`).kind === "granted", isPlausibleState(state), JSON.stringify(state));
+  }
+});
+
+test("linkMessage: one message per outcome, in the words of the bench", () => {
+  assert.equal(linkMessage({ status: 200, body: { linked: true, status: "active", calendarList: true } }), "Google Agenda est lié.");
+  assert.match(linkMessage({ status: 200, body: { calendarList: false } }), /lié.*agenda principal/i);
+  assert.match(linkMessage({ status: 400, body: { error: "events_scope_refused" } }), /événements.*coche les deux cases/i);
+  for (const error of ["bad_state", "state_expired", "bad_code"]) assert.match(linkMessage({ status: 400, body: { error } }), /expiré.*recommence/i, error);
+  assert.match(linkMessage({ status: 429, body: {}, retryAfter: "90" }), /réessaie dans 2 min/i);
+  assert.match(linkMessage({ status: 429, body: {} }), /réessaie dans 1 min/i);
+  assert.match(linkMessage({ status: 503, body: { error: "google_unavailable" } }), /ne répond pas.*réessaie/i);
+  assert.match(linkMessage({ error: "timeout" }), /ne répond pas.*réessaie/i);
+  assert.match(linkMessage({ error: "offline" }), /pas de réseau.*réessaie/i);
+  assert.match(linkMessage({ returned: "denied" }), /refus/i);
+  assert.match(linkMessage({ returned: "failed" }), /recommence/i);
+  assert.match(linkMessage({ returned: "invalid" }), /recommence/i);
+  assert.match(linkMessage({ status: 401, body: {} }), /réessaie/i);
+  assert.match(linkMessage(undefined), /réessaie/i);
+  assert.match(LINK_HINT, /deux cases/i);
+  assert.match(LINK_HINT, /^Coche les deux cases/);
+});
+
+// --- Adresse de Google -------------------------------------------------------------------------
+
+test("isGoogleAuthUrl: only the consent screen of Google, over https", () => {
+  assert.equal(GOOGLE_AUTH_ORIGIN, SERVER_GOOGLE_AUTH_ORIGIN, "la constante de l'app doit rester celle du serveur");
+  assert.equal(isGoogleAuthUrl(SERVER_GOOGLE_AUTH_URL), true);
+  assert.equal(isGoogleAuthUrl(`${SERVER_GOOGLE_AUTH_URL}?client_id=x&state=${STATE}`), true);
+  for (const bad of ["https://accounts.google.com.example.test/o/oauth2/v2/auth", "https://example.test/https://accounts.google.com/o/oauth2/v2/auth",
+    "http://accounts.google.com/o/oauth2/v2/auth", "https://accounts.google.com@example.test/o/oauth2/v2/auth", "https://user:pw@accounts.google.com/o/oauth2/v2/auth",
+    "https://accounts.google.com/", "https://accounts.google.com/o/other", "https://accounts.google.com:8443/o/oauth2/v2/auth",
+    "javascript:alert(1)", "//accounts.google.com/o/oauth2/v2/auth", "", "pas une adresse", null, undefined, 3]) {
+    assert.equal(isGoogleAuthUrl(bad), false, String(bad));
+  }
+});
+
+// --- Pureté ---------------------------------------------------------------------------------------
+
+test("agendaLogic.js is pure: no screen, no network, no storage, no hidden clock", () => {
+  const source = readFileSync(new URL("./agendaLogic.js", import.meta.url), "utf8")
+    .split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+  for (const forbidden of [/new Date\(\s*\)/, /Date\.now/, /\bfetch\b/, /\bXMLHttpRequest\b/, /indexedDB/, /localStorage/, /sessionStorage/, /\bdocument\b/, /\bwindow\b/, /\bnavigator\b/, /\bsetTimeout\b/, /\bimport\s*\(/, /\bcaches\b/]) {
+    assert.doesNotMatch(source, forbidden);
+  }
+  assert.doesNotMatch(source, /Intl\.DateTimeFormat\(\s*\)\.resolvedOptions/, "le fuseau arrive en paramètre");
+});
