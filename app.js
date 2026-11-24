@@ -26,6 +26,7 @@ import { openRepriseScreen, handledIdsFor, abandonedIds } from "./repriseScreen.
 import { openBilanScreen } from "./bilanScreen.js";
 import { closeFooterHtml } from "./closeFooter.js";
 import { takeOpenRequest } from "./openRequest.js";
+import { agendaLink, mountAgendaSettings } from "./agendaSettings.js";
 import { settlesWithin, showAfterLoading, createMenuSwap, FLUSH_WAIT_MS } from "./screenSwap.js";
 import { MORNING_KEYS, MORNING_LABELS, SKIP_KEY, isChecked, isMorningDone, shouldShowRoutine } from "./routineLogic.js";
 
@@ -121,6 +122,8 @@ let doneOpen = false; // boîte « Terminé » dépliée ? (repliée par défaut
 let authState = "booting";
 let signOutRequested = false; // vrai seulement pendant un clic sur « Se déconnecter »
 let bilanRequested = false; // notification touchée : le Bilan attend le premier écran
+let agendaUserId = null; // compte de la dernière session vérifiée (Google Agenda)
+const agendaAccount = () => agendaUserId ?? readMarker()?.userId ?? null;
 let onlineSince = null; // dernier événement « online » vu en mode hors-ligne
 let bannerTimer = null;
 let routineLocalDate = null; // the local day the routine screen is currently showing
@@ -161,6 +164,14 @@ function showWelcome() {
   showOnly(null);
   authInfo.textContent = "";
   repriseOffered = false;
+  // Retour de Google : les Réglages, sans l'accueil, avant un Bilan demandé.
+  if (agendaLink.takeSettingsRequest()) {
+    bilanRequested = false;
+    currentView = "settings";
+    enterApp();
+    updateOfflineBanner();
+    return;
+  }
   // Notification touchée : le Bilan prend la place de l'accueil, sans passer
   // par lui. « Fermer » mènera à « Aujourd'hui » (accueil et routine sautés cette fois).
   if (bilanRequested) {
@@ -218,6 +229,9 @@ function showAuth() {
   currentView = "auth";
   showOnly(authSection);
   forgetShownData();
+  agendaUserId = null;
+  const agendaNote = agendaLink.signedOut(); // retour de Google sans session : abandonné
+  if (agendaNote) authInfo.textContent = agendaNote;
   updateOfflineBanner();
 }
 
@@ -804,6 +818,11 @@ async function renderHistoryView() {
 }
 
 async function renderSettingsView() {
+  // Google Agenda : copie locale puis un « status », lus EN MÊME TEMPS que les
+  // réglages ; l'écran apparaît en un coup, jamais « pas lié » avant de savoir.
+  const agendaUser = agendaAccount();
+  const agendaReady = agendaUser ? agendaLink.openSettings(agendaUser).catch(() => {}) : Promise.resolve();
+  const agendaOnline = () => authState === "verified";
   // getSettings() goes through supabase.auth.getUser() (network-dependent),
   // so offline it throws before anything is rendered — leaving the previous
   // screen on display. Degrade to a clear message instead.
@@ -811,17 +830,20 @@ async function renderSettingsView() {
   try {
     settings = await getSettings();
   } catch (_err) {
+    await agendaReady;
     if (currentView !== "settings") return; // voir render
     setHeader("Réglages");
     mainView.dataset.view = "settings";
     mainView.innerHTML = `
       <p class="empty">Réglages indisponibles hors-ligne — reconnecte-toi au réseau.</p>
     `;
+    if (agendaUser) mountAgendaSettings(mainView, { userId: agendaUser, isOnline: agendaOnline });
     return;
   }
   // The flag is account-wide; the subscription is per-device. Only claim
   // notifications are on when this device is actually subscribed too.
   const subscribed = await hasPushSubscription();
+  await agendaReady;
   if (currentView !== "settings") return; // voir render
   const notificationsOn = settings.notifications_enabled && subscribed;
   setHeader("Réglages");
@@ -847,6 +869,7 @@ async function renderSettingsView() {
     </form>
     <button id="toggle-notifications">${notificationsOn ? "Désactiver" : "Activer"} les notifications</button>
   `;
+  if (agendaUser) mountAgendaSettings(mainView, { userId: agendaUser, isOnline: agendaOnline });
 
   const weeklyReview = document.getElementById("weekly-review-enabled");
   const weeklyTime = document.getElementById("weekly-review-time");
@@ -1382,6 +1405,10 @@ async function handleAuthEvent(session, event) {
     }
   }
   setServerGate(serverGateOpen(authState));
+  if (authState === "verified" && session?.user?.id) {
+    agendaUserId = session.user.id;
+    agendaLink.sessionVerified(agendaUserId); // « finish » une fois, si Google vient de répondre
+  }
   if (out.clearMarker) clearMarker();
   if (out.setMarker) writeMarker(session.user.id, session.user.email);
   if (out.expiredMessage) await showExpiredMessage(marker);
@@ -1402,6 +1429,9 @@ async function handleAuthEvent(session, event) {
     flushQueue().catch(() => {}).then(() => { if (!appSection.hidden) render(); });
   }
 }
+
+// Retour de Google (agenda-retour.html) : relevé une fois, avant tout écran.
+agendaLink.takeReturn();
 
 // Message d'une déconnexion faite juste avant le rechargement (leaveWithoutSdk).
 try {
@@ -1463,7 +1493,14 @@ window.addEventListener("offline", () => {
 });
 window.addEventListener("focus", recheckIfOffline);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") recheckIfOffline();
+  if (document.visibilityState === "visible") {
+    recheckIfOffline();
+    agendaLink.cameBack(); // parti vers Google, revenu sans réponse : « n'a pas abouti »
+  }
+});
+// Page restaurée par le retour arrière depuis Google.
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) agendaLink.cameBack();
 });
 
 settleSplash();

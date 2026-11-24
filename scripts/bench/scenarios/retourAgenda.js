@@ -94,6 +94,12 @@ async function runInTab({ page, fake, appOrigin, log }) {
     const firstEntry = fake.entries.length;
     await page.goto(`${appOrigin}/agenda-retour.html${search}`);
     await page.waitFor(`location.pathname.endsWith("/index.html")`, { timeout: 10000, label: `${label} : arrivée sur index.html` });
+    // L'app (étape 9) relève l'entrée au démarrage et l'efface du stockage de l'onglet.
+    try {
+      await page.waitFor(`sessionStorage.getItem(${JSON.stringify(RETURN_KEY)}) === null`, { timeout: 5000 });
+    } catch (_err) {
+      must(false, `${label} : l'app n'a pas relevé et effacé l'entrée`);
+    }
     const seen = await page.evaluate(`({
       path: location.pathname, search: location.search, hash: location.hash,
       referrer: document.referrer, history: history.length,

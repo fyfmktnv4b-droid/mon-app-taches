@@ -63,6 +63,12 @@ const ASSETS = [
   "./authGate.js",
   "./lastUser.js",
   "./lastUserLogic.js",
+  // Google Agenda (agenda-retour.html reste hors du cache, voulu).
+  "./agendaLogic.js",
+  "./agendaReturn.js",
+  "./agendaApi.js",
+  "./agendaLink.js",
+  "./agendaSettings.js",
   "./fonts/plus-jakarta-sans-latin-400-normal.woff2",
   "./fonts/plus-jakarta-sans-latin-ext-400-normal.woff2",
   "./fonts/plus-jakarta-sans-latin-500-normal.woff2",

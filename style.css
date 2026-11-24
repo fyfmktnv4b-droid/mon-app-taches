@@ -281,6 +281,11 @@ header h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02e
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap;
 }
+/* Bloc « Google Agenda » des Réglages (agendaSettings.js). */
+#agenda-settings { margin-top: 24px; max-width: 320px; }
+#agenda-settings > div:first-child { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#agenda-settings > div:first-child > :not(button) { flex-basis: 100%; margin: 0; }
+#agenda-calendars { display: flex; flex-direction: column; gap: 8px; }
 
 /* Lignes de tâche */
 .task-row { padding: 4px 0; }
