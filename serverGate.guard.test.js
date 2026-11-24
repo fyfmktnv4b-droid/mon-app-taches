@@ -64,8 +64,7 @@ const WHITELIST = {
     getCurrentUserId: "getSession() seulement porte ouverte (testé ci-dessous)",
   },
   "agendaApi.js": {
-    "<module>": "branchement de l'appel de la fonction « agenda » (vraie session, vrai fetch), utilisés seulement par call(), après la porte (testé ci-dessous)",
-    createAgendaApi: "call() vérifie la porte serveur (isAllowed) avant toute lecture de session et tout fetch (testé ci-dessous)",
+    "<module>": "branchement de l'appel de la fonction « agenda » : exactement les deux lignes AGENDA_API_SENSITIVE (vraie session, vrai fetch), utilisées seulement dans send(), après la porte (testé ci-dessous)",
   },
   "service-worker.js": {
     "<module>": "le service worker relaie les requêtes, il n'appelle pas Supabase",
@@ -113,6 +112,33 @@ test("agendaApi.js only reads the session or calls the function once the gate is
   assert.doesNotMatch(body.slice(0, call).replace("function send(action", ""), /send\(action/, "aucun envoi hors de call()");
   const { body: wiring } = chunks("agendaApi.js").find((c) => c.name === "<module>");
   assert.match(wiring, /isAllowed: serverAllowed,/, "l'appel réel suit la porte serveur d'authGate.js");
+});
+
+// Les SEULES lignes de agendaApi.js qui touchent Supabase ou le réseau : le
+// branchement de la vraie session et du vrai fetch. Toute autre ligne sensible,
+// où qu'elle soit dans le fichier, fait échouer le test.
+const AGENDA_API_SENSITIVE = [
+  "readSession: async () => (await supabase.auth.getSession()).data.session,",
+  "post: (...args) => globalThis.fetch(...args),",
+];
+
+test("agendaApi.js touches Supabase or the network on exactly two lines, the wiring", () => {
+  const sensitive = code("agendaApi.js").map((line) => line.trim()).filter((line) => SENSITIVE.some((re) => re.test(line)));
+  assert.deepEqual(sensitive, AGENDA_API_SENSITIVE);
+});
+
+test("agendaApi.js uses readSession( and post( once each, inside send(), after the gate", () => {
+  const text = code("agendaApi.js").join("\n");
+  for (const name of ["readSession", "post"]) {
+    const uses = [...text.matchAll(new RegExp(`\\b${name}\\(`, "g"))].map((m) => m.index);
+    assert.equal(uses.length, 1, `${name}( doit apparaître une seule fois (${uses.length} trouvé)`);
+    const sendStart = text.indexOf("async function send(");
+    const sendEnd = text.indexOf("\n  }\n", sendStart);
+    assert.ok(sendStart !== -1 && sendEnd !== -1, "send() doit rester lisible");
+    assert.ok(uses[0] > sendStart && uses[0] < sendEnd, `${name}( doit être dans send()`);
+    const gate = text.indexOf("if (!isAllowed())", sendStart);
+    assert.ok(gate !== -1 && gate < uses[0], `la porte doit être vérifiée dans send() avant ${name}(`);
+  }
 });
 
 test("the whitelist names only functions that still exist", () => {

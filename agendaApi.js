@@ -19,11 +19,15 @@ export const AGENDA_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/agenda`;
 
 const TIMEOUT = Symbol("timeout");
 
-export function createAgendaApi({ functionUrl, anonKey, getSession, isAllowed, isOnline, fetch, timeoutMs = REQUEST_TIMEOUT_MS }) {
+// readSession et post : la lecture de la session et l'envoi, fournis par
+// l'appelant. Chacun n'est appelé qu'à UN endroit, dans send(), après la porte
+// (serverGate.guard.test.js le vérifie).
+export function createAgendaApi({ functionUrl, anonKey, readSession, isAllowed, isOnline, post, timeoutMs = REQUEST_TIMEOUT_MS }) {
   async function send(action, params, userId, signal) {
+    if (!isAllowed()) return { error: "offline" };
     let token;
     try {
-      const session = await getSession();
+      const session = await readSession();
       token = session?.user?.id === userId ? session.access_token : null;
     } catch (_err) {
       token = null;
@@ -31,7 +35,7 @@ export function createAgendaApi({ functionUrl, anonKey, getSession, isAllowed, i
     if (typeof token !== "string" || token === "" || token === anonKey) return { error: "no_session" };
     let response;
     try {
-      response = await fetch(functionUrl, {
+      response = await post(functionUrl, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, apikey: anonKey, "content-type": "application/json" },
         body: JSON.stringify({ ...params, action }),
@@ -74,8 +78,8 @@ export function createAgendaApi({ functionUrl, anonKey, getSession, isAllowed, i
 export const agendaApi = createAgendaApi({
   functionUrl: AGENDA_FUNCTION_URL,
   anonKey: SUPABASE_ANON_KEY,
-  getSession: async () => (await supabase.auth.getSession()).data.session,
+  readSession: async () => (await supabase.auth.getSession()).data.session,
   isAllowed: serverAllowed,
   isOnline: () => globalThis.navigator?.onLine !== false,
-  fetch: (...args) => globalThis.fetch(...args),
+  post: (...args) => globalThis.fetch(...args),
 });

@@ -26,10 +26,10 @@ function setup({ answer = () => reply(200, { linked: false }), getSession = asyn
   const api = createAgendaApi({
     functionUrl: URL_,
     anonKey: ANON,
-    getSession: async () => { sessionReads += 1; return getSession(); },
+    readSession: async () => { sessionReads += 1; return getSession(); },
     isAllowed: () => allowed,
     isOnline: () => online,
-    fetch: async (url, init) => { sent.push({ url, init }); return answer(url, init); },
+    post: async (url, init) => { sent.push({ url, init }); return answer(url, init); },
     timeoutMs,
   });
   return { api, sent, sessionReads: () => sessionReads };
