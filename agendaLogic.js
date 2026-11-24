@@ -315,7 +315,7 @@ export function linkMessage(input) {
 export const SETTINGS_TEXTS = Object.freeze({
   title: "Google Agenda",
   notLinked: "Pas encore lié. L'app peut afficher tes événements du jour, en lecture seule.",
-  active: "Lié, en lecture seule : l'app ne modifie jamais ton agenda. Les événements « toute la journée » ne sont pas affichés.",
+  active: "Lié, en lecture seule : l'app ne modifie jamais ton agenda. Les événements « toute la journée » ne sont pas affichés.",
   reconnect: "Google Agenda te demande de te reconnecter.",
   linking: "Liaison avec Google en cours…",
   unknown: "L'état de Google Agenda n'est pas disponible pour l'instant.",
