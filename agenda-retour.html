@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Mes Tâches</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="agendaReturn.js"></script>
+</head>
+<body>
+  <!-- Visible un instant, ou si le script ne peut pas tourner : le bouton
+       ramène à l'app, à une adresse fixe, sans rien envoyer. -->
+  <form class="screen-footer" method="get" action="./index.html">
+    <p>Tu reviens de Google : ton app s'ouvre.</p>
+    <button type="submit" class="screen-close">Revenir à l'app</button>
+  </form>
+</body>
+</html>

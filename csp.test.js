@@ -51,3 +51,40 @@ test("the splash shows the app icon and no text", () => {
   assert.match(splash, /<img src="icons\/icon-192\.png" alt="">/);
   assert.equal(splash.replace(/<img[^>]*>/, "").trim(), "");
 });
+
+// --- Page de retour de Google (agenda-retour.html) ----------------------------------------
+// Plus stricte que l'app : elle ne parle à personne. Son adresse porte le code
+// de Google : aucune adresse n'est envoyée en en-tête Referer (no-referrer).
+const RETURN_HTML = readFileSync(new URL("./agenda-retour.html", import.meta.url), "utf8");
+const returnMeta = RETURN_HTML.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+const returnDirectives = () => Object.fromEntries(
+  returnMeta[1].split(";").map((d) => d.trim().split(/\s+/)).map(([name, ...values]) => [name, values]),
+);
+const firstLoad = (page) => Math.min(...["<link", "<script"].map((tag) => page.indexOf(tag)).filter((i) => i >= 0));
+
+test("return page: CSP and « no-referrer » come before anything is loaded", () => {
+  assert.ok(returnMeta, "CSP meta tag missing");
+  assert.ok(RETURN_HTML.indexOf(returnMeta[0]) < firstLoad(RETURN_HTML), "CSP before the first <link> or <script>");
+  const referrer = RETURN_HTML.indexOf('<meta name="referrer" content="no-referrer">');
+  assert.ok(referrer >= 0, "referrer policy missing");
+  assert.ok(referrer < firstLoad(RETURN_HTML), "no-referrer before the first <link> or <script>");
+});
+
+test("return page: own scripts only, no inline code, no network, no frame of the app", () => {
+  assert.doesNotMatch(returnMeta[1], /unsafe-|\*|data:|blob:/);
+  const d = returnDirectives();
+  assert.deepEqual(d["default-src"], ["'none'"]);
+  assert.deepEqual(d["script-src"], ["'self'"]);
+  assert.deepEqual(d["connect-src"], ["'none'"]);
+  assert.deepEqual(d["object-src"], ["'none'"]);
+  assert.deepEqual(d["base-uri"], ["'none'"]);
+  assert.deepEqual(d["form-action"], ["'self'"], "le bouton de secours mène à ./index.html, rien d'autre");
+  assert.doesNotMatch(RETURN_HTML, /<script(?![^>]*\bsrc=)[^>]*>/, "inline <script>");
+  assert.doesNotMatch(RETURN_HTML, /<style\b/, "inline <style>");
+  assert.doesNotMatch(RETURN_HTML, /\sstyle="/, "style attribute");
+  assert.doesNotMatch(RETURN_HTML, /\son[a-z]+="/, "inline event handler");
+});
+
+test("no CSP lets a page talk to Google: the app only navigates there", () => {
+  for (const policy of [meta[1], returnMeta[1]]) assert.doesNotMatch(policy, /google/i);
+});
