@@ -4,6 +4,7 @@ import {
   REAL_GOOGLE_AUTH_ORIGIN, fakeGoogleOrigin, realGoogleAddresses, consentRedirect, grantedScopes,
   SCOPE_EVENTS, SCOPE_LIST, CONSENT_MODES,
 } from "./fakeGoogle.js";
+import { isPlausibleState } from "../../supabase/functions/agenda/agendaServerLogic.js";
 
 // Faux écran d'accord Google du banc : règles pures, sans serveur ni Chrome.
 
@@ -61,6 +62,15 @@ test("bad-state returns a code but a state that is not the one sent", () => {
   assert.equal(url.searchParams.get("code"), "C");
   assert.notEqual(url.searchParams.get("state"), "S");
   assert.ok(url.searchParams.get("state"));
+});
+
+test("bad-state keeps the real server's format: the forged state is well formed, so it reaches the server", () => {
+  for (const state of ["A".repeat(43), "B".repeat(21) + "-" + "c".repeat(21), "x".repeat(42) + "A"]) {
+    assert.ok(isPlausibleState(state));
+    const forged = new URL(consentRedirect({ mode: "bad-state", redirectUri: RETURN, state, code: "C" })).searchParams.get("state");
+    assert.ok(isPlausibleState(forged), `state falsifié mal formé : ${forged.length} caractères`);
+    assert.notEqual(forged, state);
+  }
 });
 
 test("an unknown consent mode is refused rather than silently treated as full", () => {

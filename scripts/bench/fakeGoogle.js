@@ -46,6 +46,12 @@ export function grantedScopes(mode) {
   return [...GRANTED[mode]];
 }
 
+// State falsifié : même longueur et mêmes caractères permis que le vrai (il
+// passe la page de retour et ATTEINT le serveur), mais pas celui envoyé.
+function forgeState(state) {
+  return state.slice(0, -1) + (state.endsWith("A") ? "B" : "A");
+}
+
 // Adresse où le faux Google renvoie le navigateur après l'accord (ou le refus).
 export function consentRedirect({ mode, redirectUri, state, code }) {
   checkMode(mode);
@@ -56,7 +62,7 @@ export function consentRedirect({ mode, redirectUri, state, code }) {
     return back.href;
   }
   back.searchParams.set("code", code);
-  back.searchParams.set("state", mode === "bad-state" ? `${state}-falsifie` : state);
+  back.searchParams.set("state", mode === "bad-state" ? forgeState(state) : state);
   back.searchParams.set("scope", GRANTED[mode].join(" "));
   return back.href;
 }

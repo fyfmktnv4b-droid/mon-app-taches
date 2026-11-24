@@ -31,6 +31,12 @@ export async function startBench({ mapSupabase = true, copyHook } = {}) {
   }
 }
 
+// Hôtes demandés par l'onglet principal ET par les onglets ouverts par les
+// scénarios : tous comptent comme « la page » dans le journal.
+export function hostsOf(pages) {
+  return new Set(pages.flatMap((p) => [...p.requestedHosts]));
+}
+
 // Bilan du journal en fin de run. Une requête demandée par la PAGE vers une
 // autre adresse (hors sondes voulues du contrôle) fait échouer le banc ; ce que
 // Chrome tente de lui-même est compté à part. Aucune liste d'hôtes autorisés.
@@ -48,6 +54,13 @@ export function journalSummary(fake, pageHosts) {
 async function main() {
   const bench = await startBench();
   const { fake, page } = bench;
+  // Onglet neuf pour un scénario (historique vide) ; ses requêtes comptent au journal.
+  const pages = [page];
+  const openTab = async () => {
+    const tab = await bench.chrome.newPage();
+    pages.push(tab);
+    return tab;
+  };
   let failures = 0;
   try {
     const report = await runIsolationCheck({ page, fake });
@@ -61,7 +74,7 @@ async function main() {
       const scenario = await import(pathToFileURL(dir + file));
       console.log(`\nScénario : ${scenario.name}`);
       try {
-        await scenario.run({ page, fake, appOrigin: fake.appOrigin, log: (line) => console.log(`  ${line}`) });
+        await scenario.run({ page, fake, appOrigin: fake.appOrigin, log: (line) => console.log(`  ${line}`), openTab });
         console.log(`  → OK`);
       } catch (err) {
         failures++;
@@ -70,7 +83,7 @@ async function main() {
       }
     }
 
-    const { illicit, browserOwn, failed } = journalSummary(fake, page.requestedHosts);
+    const { illicit, browserOwn, failed } = journalSummary(fake, hostsOf(pages));
     console.log(`\nJournal : ${fake.entries.length} requêtes vues`);
     console.log(`  entrées ILLICITES (demandées par la page) hors sondes volontaires du contrôle : ${illicit.length}`);
     for (const e of illicit) console.log(`    ${e.server} ${e.method} ${e.target}`);

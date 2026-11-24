@@ -14,6 +14,11 @@
 //   - le code n'apparaît ni dans la console (pages de retour et de l'app), ni
 //     dans la page, ni dans localStorage, ni dans aucune requête du journal
 //     autre que celle de la page de retour elle-même.
+// Le scénario tourne dans un ONGLET NEUF : Chrome plafonne l'historique d'un
+// onglet à 50 entrées, et l'onglet principal y arrive après les autres scénarios.
+// L'entrée rangée est notée par le BANC (script injecté avant ceux de index.html,
+// jamais un fichier de l'app), dans une variable de la page : jamais écrite dans
+// un fichier ni dans le rapport (les messages ne citent que sa nature et ses champs).
 // Ne vérifie pas : le service worker (le banc tourne sans), Safari, le vrai
 // Google, l'en-tête Referer des fichiers chargés (le journal ne note pas les
 // en-têtes ; document.referrer et la CSP testée sous Node le couvrent).
@@ -41,8 +46,39 @@ const RECORD_CONSOLE = `(() => {
   }
 })();`;
 
-export async function run({ page, fake, appOrigin, log }) {
-  const removeRecorder = await page.addInitScript(RECORD_CONSOLE);
+// Avant tout script de index.html (injecté par le banc) : l'entrée telle que la
+// page de retour l'a laissée, avant que l'app ne la relève et l'efface.
+const NOTE_KEY = "__bancEntreeRetour";
+const NOTE_RETURN = `(() => {
+  if (!location.pathname.endsWith("/index.html")) return;
+  let value = null;
+  try { value = sessionStorage.getItem(${JSON.stringify(RETURN_KEY)}); } catch (_e) { /* rien */ }
+  Object.defineProperty(globalThis, ${JSON.stringify(NOTE_KEY)}, { value, enumerable: false });
+})();`;
+
+// Nature et champs d'une entrée notée, jamais ses valeurs (pour les messages).
+function shape(raw) {
+  if (raw === null) return "aucune";
+  try {
+    const entry = JSON.parse(raw);
+    return `${entry?.kind ?? "?"} : ${Object.keys(entry ?? {}).sort().join(", ")}`;
+  } catch (_e) {
+    return "illisible";
+  }
+}
+
+export async function run({ fake, appOrigin, log, openTab }) {
+  const page = await openTab();
+  try {
+    await runInTab({ page, fake, appOrigin, log });
+  } finally {
+    await page.close();
+  }
+}
+
+async function runInTab({ page, fake, appOrigin, log }) {
+  await page.addInitScript(RECORD_CONSOLE);
+  await page.addInitScript(NOTE_RETURN);
   const problems = [];
   const must = (ok, message) => { if (!ok) problems.push(message); };
 
@@ -54,13 +90,14 @@ export async function run({ page, fake, appOrigin, log }) {
       return true;
     })()`);
     const historyBefore = await page.evaluate("history.length");
+    must(historyBefore < 49, `${label} : historique de l'onglet presque plein (${historyBefore}), mesure impossible`);
     const firstEntry = fake.entries.length;
     await page.goto(`${appOrigin}/agenda-retour.html${search}`);
     await page.waitFor(`location.pathname.endsWith("/index.html")`, { timeout: 10000, label: `${label} : arrivée sur index.html` });
     const seen = await page.evaluate(`({
       path: location.pathname, search: location.search, hash: location.hash,
       referrer: document.referrer, history: history.length,
-      entry: sessionStorage.getItem(${JSON.stringify(RETURN_KEY)}),
+      entry: globalThis[${JSON.stringify(NOTE_KEY)}] ?? null,
       console: sessionStorage.getItem(${JSON.stringify(CONSOLE_KEY)}) || "[]",
       page: document.documentElement.outerHTML,
       local: JSON.stringify({ ...localStorage }),
@@ -86,7 +123,7 @@ export async function run({ page, fake, appOrigin, log }) {
   const granted = await visit("accord", `?code=${code}&state=${STATE}&scope=x&authuser=0`);
   const entry = JSON.parse(granted.entry ?? "null");
   must(entry?.kind === "granted" && entry.code === code && entry.state === STATE && Number.isFinite(entry.at),
-    `accord : entrée rangée inattendue (${granted.entry === null ? "aucune" : Object.keys(entry ?? {}).join(", ")})`);
+    `accord : entrée rangée inattendue (${shape(granted.entry)})`);
   must(Object.keys(entry ?? {}).sort().join() === "at,code,kind,state", "accord : l'entrée contient autre chose que kind, code, state, at");
   noLeak("accord", code, granted);
   log(`accord : /index.html sans paramètres, referrer vide, 1 entrée d'historique, entrée rangée (kind, code, state, at) ; code absent de la console, de la page, de localStorage et des ${granted.entries.length - 1} autres requêtes`);
@@ -94,7 +131,7 @@ export async function run({ page, fake, appOrigin, log }) {
   // 2. Refus.
   const denied = await visit("refus", `?error=access_denied&state=${STATE}&error_description=texte-de-google`);
   must(denied.entry !== null && JSON.parse(denied.entry).kind === "denied" && !denied.entry.includes(STATE) && !denied.entry.includes("texte-de-google"),
-    `refus : entrée « ${denied.entry} »`);
+    `refus : entrée inattendue (${shape(denied.entry)})`);
   log("refus : seule la nature du retour est rangée (ni state, ni texte de Google)");
 
   // 3. Ouverture directe, et paramètres étranges : rien de rangé, une ancienne entrée retirée.
@@ -106,7 +143,7 @@ export async function run({ page, fake, appOrigin, log }) {
     ["adresse trop longue", `?code=x&state=${STATE}&pad=${"x".repeat(4100)}`],
   ]) {
     const odd = await visit(label, search, { before: old });
-    must(odd.entry === null, `${label} : entrée restante « ${odd.entry} »`);
+    must(odd.entry === null, `${label} : entrée restante (${shape(odd.entry)})`);
   }
   log("ouverture directe, state doublé ou mal formé, adresse trop longue : /index.html, rien de rangé, ancienne entrée retirée");
 
@@ -118,8 +155,5 @@ export async function run({ page, fake, appOrigin, log }) {
   }
   log("next=, redirect=, continue= : toujours /index.html, aucune requête vers l'adresse proposée");
 
-  await removeRecorder();
-  await page.goto(`${appOrigin}/__bench/probe.html`);
-  await page.evaluate("(() => { sessionStorage.clear(); return true; })()");
   if (problems.length) throw new Error(`${problems.length} problème(s) :\n    ${problems.join("\n    ")}`);
 }

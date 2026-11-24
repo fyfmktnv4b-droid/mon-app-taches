@@ -177,6 +177,9 @@ async function openPage(cdp, { width = 390, height = 844 } = {}) {
 
     // Mode avion de la page (le faux serveur a ses propres modes de panne).
     setOffline: (offline) => call("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
+
+    // Ferme l'onglet (onglet ouvert par un scénario).
+    close: () => cdp.send("Target.closeTarget", { targetId }),
   };
   return page;
 }

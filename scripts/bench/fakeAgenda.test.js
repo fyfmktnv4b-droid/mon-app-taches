@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { startServers } from "./fakeSupabase.js";
 import { AGENDA_RETURN_PATH, GOOGLE_AUTH_PATH, SCOPE_EVENTS, SCOPE_LIST } from "./fakeGoogle.js";
+import { isPlausibleState } from "../../supabase/functions/agenda/agendaServerLogic.js";
 
 // Fausse fonction serveur « agenda » et faux écran d'accord Google du banc,
 // testés avec de simples requêtes Node (sans Chrome). Le contrat d'échange
@@ -80,7 +81,8 @@ test("start gives a consent link on the fake Google, with a state and the app's 
   assert.equal(url.searchParams.get("response_type"), "code");
   assert.equal(url.searchParams.get("access_type"), "offline");
   assert.deepEqual(url.searchParams.get("scope").split(" ").sort(), [SCOPE_EVENTS, SCOPE_LIST].sort());
-  assert.ok(url.searchParams.get("state").length >= 16);
+  // Même forme que le vrai serveur : sinon la page de retour de l'app le refuse.
+  assert.ok(isPlausibleState(url.searchParams.get("state")), "state au format du vrai serveur (43 caractères base64url)");
 }));
 
 test("full consent: link, status, then the same code and state are refused a second time", () => withServers(async (fake) => {

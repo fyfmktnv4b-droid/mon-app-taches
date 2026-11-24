@@ -144,7 +144,7 @@ export function createFakeAgenda({ appOrigin, googleOrigin }) {
     switch (action) {
       case "start": {
         if (limits.has("start")) return tooMany("start");
-        const state = token();
+        const state = randomBytes(32).toString("base64url"); // comme le vrai serveur (newState) : 43 caractères
         states.set(state, { userId, expiresAt: Date.now() + STATE_TTL_MS, used: false });
         const url = new URL(`${googleOrigin()}${GOOGLE_AUTH_PATH}`);
         url.search = new URLSearchParams({
