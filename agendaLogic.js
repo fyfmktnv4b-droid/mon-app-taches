@@ -268,18 +268,30 @@ export function readReturnEntry(raw, nowMs) {
   return { kind: "granted", code, state, at: entry.at };
 }
 
-// Message des Réglages après la liaison. input : { returned: "denied" | "failed" | "invalid" }
-// (retour de Google refusé ou illisible), ou la réponse de « finish » ({ status, body, retryAfter } ou { error }).
+// Textes communs des Réglages (liaison, Délier, choix des agendas).
+const UNAVAILABLE = "Google Agenda ne répond pas pour l'instant. Réessaie dans un moment.";
+const OFFLINE = "Pas de réseau. Réessaie quand tu es connecté.";
+const EXPIRED = "Le lien avec Google a expiré ou n'est plus valable. Recommence.";
+const tooMany = (retryAfter) => `Trop d'essais pour l'instant. Réessaie dans ${waitMinutes(retryAfterSeconds(retryAfter))} min.`;
+
+// Réponse sans contenu utile : coupure, délai dépassé, ou panne (5xx). « offline »
+// n'en fait pas partie : hors-ligne, la demande n'est jamais partie.
+const isLost = (reply) => isObject(reply)
+  && (reply.error === "timeout" || reply.error === "network" || (typeof reply.status === "number" && reply.status >= 500));
+
+// Message des Réglages après la liaison. input : { returned: "denied" | "failed" | "invalid" | "expired" }
+// (retour de Google refusé, illisible, ou resté trop longtemps sans session),
+// ou la réponse de « finish » ({ status, body, retryAfter } ou { error }).
 export function linkMessage(input) {
-  const generic = "La liaison n'a pas abouti. Réessaie.";
-  const unavailable = "Google Agenda ne répond pas pour l'instant. Réessaie dans un moment.";
+  const generic = SETTINGS_TEXTS.linkNotDone;
   if (!isObject(input)) return generic;
   if (input.returned === "denied") return "Tu as refusé l'accès : rien n'est lié. Tu peux recommencer quand tu veux.";
   if (input.returned === "failed") return "Google n'a pas pu finir la liaison. Recommence.";
   if (input.returned === "invalid") return "Le retour de Google n'est pas valable. Recommence.";
+  if (input.returned === "expired") return EXPIRED;
   if (input.error !== undefined) {
-    if (input.error === "offline") return "Pas de réseau. Réessaie quand tu es connecté.";
-    return input.error === "timeout" || input.error === "network" ? unavailable : generic;
+    if (input.error === "offline") return OFFLINE;
+    return input.error === "timeout" || input.error === "network" ? UNAVAILABLE : generic;
   }
   const { status, body } = input;
   if (status === 200 && isObject(body)) {
@@ -289,12 +301,200 @@ export function linkMessage(input) {
   }
   if (status === 400 && isObject(body)) {
     if (body.error === "events_scope_refused") return "Rien n'est lié : sans le droit de lire les événements, l'agenda ne peut rien afficher. Recommence et coche les deux cases.";
-    if (["bad_state", "state_expired", "bad_code"].includes(body.error)) return "Le lien avec Google a expiré ou n'est plus valable. Recommence.";
+    if (["bad_state", "state_expired", "bad_code"].includes(body.error)) return EXPIRED;
     return generic;
   }
-  if (status === 429) return `Trop d'essais pour l'instant. Réessaie dans ${waitMinutes(retryAfterSeconds(input.retryAfter))} min.`;
-  if (typeof status === "number" && status >= 500) return unavailable;
+  if (status === 429) return tooMany(input.retryAfter);
+  if (typeof status === "number" && status >= 500) return UNAVAILABLE;
   return generic;
+}
+
+// --- Réglages ---------------------------------------------------------------------------------------
+
+// Tous les textes fixes du bloc « Google Agenda » des Réglages, au même endroit.
+export const SETTINGS_TEXTS = Object.freeze({
+  title: "Google Agenda",
+  notLinked: "Pas encore lié. L'app peut afficher tes événements du jour, en lecture seule.",
+  active: "Lié, en lecture seule : l'app ne modifie jamais ton agenda.",
+  reconnect: "Google Agenda te demande de te reconnecter.",
+  linking: "Liaison avec Google en cours…",
+  unknown: "L'état de Google Agenda n'est pas disponible pour l'instant.",
+  offline: "Pas de réseau : tu pourras changer la liaison une fois connecté.",
+  linkButton: "Lier Google Agenda",
+  reconnectButton: "Reconnecter",
+  unlinkButton: "Délier",
+  unlinkQuestion: "Délier Google Agenda ? Tes événements ne s'afficheront plus dans l'app.",
+  unlinkConfirm: "Oui, délier",
+  unlinkCancel: "Garder le lien",
+  calendarsButton: "Choisir les agendas",
+  calendarsTitle: "Agendas à afficher",
+  calendarsLoading: "Lecture de tes agendas…",
+  calendarsPrimaryOnly: "Seul ton agenda principal est disponible. Pour en choisir d'autres, relance la liaison. Coche les deux cases.",
+  keepOneCalendar: "Garde au moins un agenda coché : sinon l'agenda n'aurait rien à montrer.",
+  noName: "(sans nom)",
+  linkNotDone: "La liaison n'a pas abouti. Réessaie.",
+  signInFirst: "Connecte-toi, puis relance la liaison avec Google depuis les Réglages.",
+});
+
+const isCount = (value) => Number.isInteger(value) && value >= 0;
+const isIdList = (value) => Array.isArray(value) && value.every((id) => typeof id === "string");
+
+// Ce que dit « status » (la base seulement) : { linked: false }, ou
+// { linked: true, status: "active" | "reconnect", calendarList, selectedCount } ;
+// null quand la réponse ne dit rien d'utilisable (état inconnu).
+export function readStatus(reply) {
+  if (!isObject(reply) || reply.status !== 200 || !isObject(reply.body)) return null;
+  const { body } = reply;
+  if (body.linked === false) return { linked: false };
+  if (body.linked !== true || typeof body.calendarList !== "boolean" || !isIdList(body.selected)) return null;
+  const status = body.status === "active" ? "active" : body.status === "needs_reconnect" ? "reconnect" : null;
+  if (!status) return null;
+  return { linked: true, status, calendarList: body.calendarList, selectedCount: body.selected.length };
+}
+
+// La même forme, d'après la copie locale (getAgendaCache, storage.js), ou null.
+export function linkFromCache(cache) {
+  if (!isObject(cache) || (cache.status !== "active" && cache.status !== "reconnect")) return null;
+  const calendarList = cache.calendarList ?? null;
+  const selectedCount = cache.selectedCount ?? null;
+  if (calendarList !== null && typeof calendarList !== "boolean") return null;
+  if (selectedCount !== null && !isCount(selectedCount)) return null;
+  return { linked: true, status: cache.status, calendarList, selectedCount };
+}
+
+// Ce que montre le bloc « Google Agenda » des Réglages.
+//   link       : readStatus / linkFromCache, ou null (inconnu)
+//   busy       : null | "starting" | "finishing" | "unlinking"
+//   online     : la session est vérifiée (sinon : boutons grisés)
+//   confirming : « Délier » a été touché, la question est posée
+// Jamais « pas lié » sans le savoir : inconnu ou « finish » en cours ont leur ligne.
+export function agendaSettingsView({ link = null, busy = null, online = true, confirming = false } = {}) {
+  const buttons = { link: false, reconnect: false, unlink: false, calendars: false };
+  const view = { state: "unknown", line: SETTINGS_TEXTS.unknown, hint: "", count: "", offline: online ? "" : SETTINGS_TEXTS.offline, buttons, disabled: !online || busy !== null, confirm: null };
+  if (busy === "finishing") return { ...view, state: "linking", line: SETTINGS_TEXTS.linking, disabled: true };
+  if (!isObject(link)) return view;
+  if (link.linked === false) {
+    buttons.link = true;
+    return { ...view, state: "none", line: SETTINGS_TEXTS.notLinked, hint: LINK_HINT };
+  }
+  const reconnect = link.status === "reconnect";
+  const count = calendarsCountText(link.selectedCount, link.calendarList);
+  if (reconnect) buttons.reconnect = true;
+  else buttons.calendars = true;
+  const confirm = confirming ? { question: SETTINGS_TEXTS.unlinkQuestion, yes: SETTINGS_TEXTS.unlinkConfirm, no: SETTINGS_TEXTS.unlinkCancel } : null;
+  buttons.unlink = !confirm;
+  return reconnect
+    ? { ...view, state: "reconnect", line: SETTINGS_TEXTS.reconnect, hint: LINK_HINT, count, confirm }
+    : { ...view, state: "active", line: SETTINGS_TEXTS.active, count, confirm };
+}
+
+// Réponse de « start » : { url } (l'écran d'accord de Google, rien d'autre), ou { message }.
+export function startResult(reply) {
+  if (isObject(reply) && reply.status === 200) {
+    return isObject(reply.body) && isGoogleAuthUrl(reply.body.url) ? { url: reply.body.url } : { message: SETTINGS_TEXTS.linkNotDone };
+  }
+  return { message: linkMessage(reply) };
+}
+
+// Message après « finish ». Une réponse perdue (délai, coupure, panne) ne dit
+// pas si le lien a été fait : « status », lu ensuite, tranche (`link`).
+export function messageAfterFinish(finishReply, link) {
+  if (isLost(finishReply) && isObject(link) && link.linked === true && link.status === "active") {
+    return linkMessage({ status: 200, body: { calendarList: link.calendarList } });
+  }
+  return linkMessage(finishReply);
+}
+
+// Le retour de Google gardé en mémoire est-il encore utilisable (10 min au plus) ?
+export function isReturnFresh(entry, nowMs) {
+  if (!isObject(entry) || !Number.isFinite(entry.at) || !Number.isFinite(nowMs)) return false;
+  const age = nowMs - entry.at;
+  return age >= 0 && age <= RETURN_MAX_AGE_MS;
+}
+
+// Départ vers Google sans retour (retour arrière, feuille Google fermée) :
+// vrai s'il y a eu un départ et qu'aucun « start » ni « finish » n'est en cours.
+export function linkAbandoned({ startedAt, inFlight } = {}) {
+  return Number.isFinite(startedAt) && inFlight !== true;
+}
+
+// --- Délier ----------------------------------------------------------------------------------------
+
+// La copie locale part dès que le serveur répond « plus lié », révocation
+// confirmée ou non. Sans cette réponse, elle reste.
+export function unlinkClearsCopy(reply) {
+  return isObject(reply) && reply.status === 200 && isObject(reply.body) && reply.body.linked === false;
+}
+
+export function unlinkMessage(reply) {
+  if (unlinkClearsCopy(reply)) {
+    return reply.body.revoked === true
+      ? "Google Agenda est délié."
+      : "Google Agenda est délié de l'app. Google n'a pas confirmé : tu peux retirer l'accès dans ton compte Google.";
+  }
+  if (isObject(reply) && reply.error === "offline") return "Pas de réseau : le lien reste en place. Réessaie quand tu es connecté.";
+  if (isLost(reply)) return UNAVAILABLE;
+  if (isObject(reply) && reply.status === 429) return tooMany(reply.retryAfter);
+  return "Le lien n'a pas pu être défait. Réessaie.";
+}
+
+// --- Choix des agendas ------------------------------------------------------------------------------
+
+function cleanName(value) {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (text === "") return SETTINGS_TEXTS.noName;
+  return text.length > MAX_TITLE_LENGTH ? `${text.slice(0, MAX_TITLE_LENGTH - 1)}…` : text;
+}
+
+// Liste de « calendars » (sans choix) : { calendarList, calendars: [{ id, name, primary, selected }] },
+// ou null. Les noms sont du TEXTE : l'appelant les pose avec textContent.
+export function readCalendars(reply) {
+  if (!isObject(reply) || reply.status !== 200 || !isObject(reply.body)) return null;
+  const { calendarList, calendars } = reply.body;
+  if (typeof calendarList !== "boolean" || !Array.isArray(calendars)) return null;
+  const seen = new Set();
+  const list = [];
+  for (const c of calendars) {
+    if (!isObject(c) || typeof c.id !== "string" || c.id === "" || seen.has(c.id)) continue;
+    seen.add(c.id);
+    list.push({ id: c.id, name: cleanName(c.summary), primary: c.primary === true, selected: c.selected === true });
+  }
+  return { calendarList, calendars: list };
+}
+
+// Choix gardé par le serveur après un enregistrement, ou null.
+export function readSavedSelection(reply) {
+  if (!isObject(reply) || reply.status !== 200 || !isObject(reply.body) || reply.body.ok !== true) return null;
+  return isIdList(reply.body.selected) ? [...reply.body.selected] : null;
+}
+
+// Une case touchée : { selected } à envoyer, ou { refused, message } pour la
+// dernière case cochée (zéro agenda : le bandeau dirait « aucun » à tort).
+export function toggleCalendar(selected, id, checked) {
+  const current = Array.isArray(selected) ? selected : [];
+  if (checked) return { selected: current.includes(id) ? [...current] : [...current, id] };
+  if (!current.includes(id)) return { selected: [...current] };
+  if (current.length === 1) return { refused: true, message: SETTINGS_TEXTS.keepOneCalendar };
+  return { selected: current.filter((c) => c !== id) };
+}
+
+// Un 409 : le lien a changé ailleurs. "reconnect" | "none" | null.
+export function linkChange(reply) {
+  if (!isObject(reply) || reply.status !== 409 || !isObject(reply.body)) return null;
+  if (reply.body.error === "needs_reconnect") return "reconnect";
+  if (reply.body.error === "not_linked") return "none";
+  return null;
+}
+
+// purpose : "list" (ouverture du choix) ou "save" (une case enregistrée).
+export function calendarsMessage(reply, purpose) {
+  if (isObject(reply) && reply.error === "offline") return OFFLINE;
+  if (isLost(reply)) return UNAVAILABLE;
+  if (isObject(reply) && reply.status === 429) return tooMany(reply.retryAfter);
+  const change = linkChange(reply);
+  if (change === "reconnect") return SETTINGS_TEXTS.reconnect;
+  if (change === "none") return "Google Agenda n'est plus lié à l'app.";
+  return purpose === "list" ? "La liste de tes agendas n'a pas pu être lue. Réessaie." : "Ton choix n'a pas été enregistré. Réessaie.";
 }
 
 // --- Adresse de Google -----------------------------------------------------------------------------

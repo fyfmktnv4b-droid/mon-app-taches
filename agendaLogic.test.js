@@ -6,6 +6,8 @@ import {
   dayToShow, dayLabel, dayDateOf, summaryText, copyLabel, eventsOfDay, bannerView, classifyReply, retryAfterSeconds, waitMinutes,
   shouldRead, calendarsCountText, parseReturn, linkMessage, isGoogleAuthUrl, LINK_HINT,
   RETURN_KEY, RETURN_DESTINATION, RETURN_PAGE_PATH, RETURN_MAX_AGE_MS, returnEntry, readReturnEntry,
+  SETTINGS_TEXTS, readStatus, linkFromCache, agendaSettingsView, startResult, messageAfterFinish, isReturnFresh,
+  unlinkClearsCopy, unlinkMessage, calendarsMessage, linkChange, readCalendars, readSavedSelection, toggleCalendar, linkAbandoned,
 } from "./agendaLogic.js";
 import { AGENDA_RETURN_PATH } from "./scripts/bench/fakeGoogle.js";
 import { GOOGLE_AUTH_ORIGIN as SERVER_GOOGLE_AUTH_ORIGIN, GOOGLE_AUTH_URL as SERVER_GOOGLE_AUTH_URL } from "./supabase/functions/agenda/googleProvider.js";
@@ -436,6 +438,297 @@ test("isGoogleAuthUrl: only the consent screen of Google, over https", () => {
     "javascript:alert(1)", "//accounts.google.com/o/oauth2/v2/auth", "", "pas une adresse", null, undefined, 3]) {
     assert.equal(isGoogleAuthUrl(bad), false, String(bad));
   }
+});
+
+// --- Réglages : ce que dit « status », la copie locale, le bloc --------------------------------
+
+const ACTIVE = { linked: true, status: "active", calendarList: true, selectedCount: 2 };
+const RECONNECT = { linked: true, status: "reconnect", calendarList: true, selectedCount: 1 };
+
+test("readStatus: what the database knows, nothing else; anything unreadable is « unknown » (null)", () => {
+  assert.deepEqual(readStatus({ status: 200, body: { linked: false } }), { linked: false });
+  assert.deepEqual(readStatus({ status: 200, body: { linked: true, status: "active", calendarList: true, selected: ["principal", "sport"] } }), ACTIVE);
+  assert.deepEqual(readStatus({ status: 200, body: { linked: true, status: "needs_reconnect", calendarList: false, selected: ["principal"] } }),
+    { linked: true, status: "reconnect", calendarList: false, selectedCount: 1 }, "needs_reconnect du serveur = « reconnect » de la copie locale");
+  for (const reply of [
+    { status: 200, body: { linked: true, status: "bizarre", calendarList: true, selected: [] } },
+    { status: 200, body: { linked: true, status: "active", calendarList: "oui", selected: [] } },
+    { status: 200, body: { linked: true, status: "active", calendarList: true, selected: "principal" } },
+    { status: 200, body: { linked: true, status: "active", calendarList: true, selected: [3] } },
+    { status: 200, body: { linked: true, status: "active", calendarList: true } },
+    { status: 200, body: null }, { status: 200, body: [] },
+    { status: 429, body: {}, retryAfter: "60" }, { status: 503, body: { error: "auth_unavailable" } }, { status: 401, body: {} },
+    { error: "offline" }, { error: "timeout" }, null, undefined,
+  ]) assert.equal(readStatus(reply), null, JSON.stringify(reply));
+});
+
+test("linkFromCache: the local copy gives the same shape; nothing usable gives null", () => {
+  assert.deepEqual(linkFromCache({ status: "active", calendarList: true, selectedCount: 2, fetchedAt: null, days: null }), ACTIVE);
+  assert.deepEqual(linkFromCache({ status: "reconnect", calendarList: null, selectedCount: null, fetchedAt: null, days: null }),
+    { linked: true, status: "reconnect", calendarList: null, selectedCount: null }, "une copie faite par une lecture ne connaît pas le choix");
+  for (const cache of [null, undefined, {}, { status: "needs_reconnect" }, { status: "active", calendarList: "x", selectedCount: 1 }, { status: "active", calendarList: true, selectedCount: -1 }]) {
+    assert.equal(linkFromCache(cache), null, JSON.stringify(cache));
+  }
+});
+
+const SETTINGS_SEEN = [];
+const settingsView = (input) => {
+  const v = agendaSettingsView(input);
+  SETTINGS_SEEN.push(v.line, v.hint, v.count, v.offline, v.confirm?.question);
+  return v;
+};
+const NO_BUTTON = { link: false, reconnect: false, unlink: false, calendars: false };
+
+test("agendaSettingsView: not linked — « Lier », with the reminder to tick both boxes", () => {
+  const v = settingsView({ link: { linked: false } });
+  assert.equal(v.state, "none");
+  assert.equal(v.line, SETTINGS_TEXTS.notLinked);
+  assert.equal(v.hint, LINK_HINT);
+  assert.deepEqual(v.buttons, { ...NO_BUTTON, link: true });
+  assert.equal(v.disabled, false);
+  assert.equal(v.count, "");
+  assert.equal(v.confirm, null);
+});
+
+test("agendaSettingsView: linked — the number of agendas without names, the choice and « Délier »", () => {
+  const v = settingsView({ link: ACTIVE });
+  assert.equal(v.state, "active");
+  assert.equal(v.line, SETTINGS_TEXTS.active);
+  assert.equal(v.count, "2 agendas choisis");
+  assert.deepEqual(v.buttons, { ...NO_BUTTON, calendars: true, unlink: true });
+  assert.equal(v.hint, "");
+  assert.equal(settingsView({ link: { ...ACTIVE, calendarList: false, selectedCount: 1 } }).count, "Agenda principal seulement");
+  assert.equal(settingsView({ link: { ...ACTIVE, calendarList: null, selectedCount: null } }).count, "", "choix inconnu : rien plutôt qu'un nombre faux");
+});
+
+test("agendaSettingsView: to reconnect — « Reconnecter » and « Délier », the reminder, no choice of agendas", () => {
+  const v = settingsView({ link: RECONNECT });
+  assert.equal(v.state, "reconnect");
+  assert.equal(v.line, SETTINGS_TEXTS.reconnect);
+  assert.equal(v.hint, LINK_HINT);
+  assert.deepEqual(v.buttons, { ...NO_BUTTON, reconnect: true, unlink: true });
+});
+
+test("agendaSettingsView: unknown state (no answer, no copy) — a neutral line and no button, never « pas lié »", () => {
+  for (const link of [null, undefined]) {
+    const v = settingsView({ link });
+    assert.equal(v.state, "unknown");
+    assert.equal(v.line, SETTINGS_TEXTS.unknown);
+    assert.deepEqual(v.buttons, NO_BUTTON);
+    assert.notEqual(v.line, SETTINGS_TEXTS.notLinked);
+  }
+});
+
+test("agendaSettingsView: a « finish » under way — « en cours », no button at all, whatever the copy says", () => {
+  for (const link of [null, { linked: false }, ACTIVE, RECONNECT]) {
+    const v = settingsView({ link, busy: "finishing" });
+    assert.equal(v.state, "linking");
+    assert.equal(v.line, SETTINGS_TEXTS.linking);
+    assert.deepEqual(v.buttons, NO_BUTTON);
+    assert.equal(v.disabled, true);
+  }
+});
+
+test("agendaSettingsView: during « start » or « unlink », the buttons stay but are greyed", () => {
+  for (const busy of ["starting", "unlinking"]) {
+    assert.equal(settingsView({ link: { linked: false }, busy }).disabled, true, busy);
+    assert.equal(settingsView({ link: ACTIVE, busy }).disabled, true, busy);
+  }
+});
+
+test("agendaSettingsView: offline — what the copy says, buttons greyed, one neutral line; online, no such line", () => {
+  const v = settingsView({ link: ACTIVE, online: false });
+  assert.equal(v.state, "active");
+  assert.equal(v.count, "2 agendas choisis");
+  assert.equal(v.disabled, true);
+  assert.equal(v.offline, SETTINGS_TEXTS.offline);
+  assert.equal(settingsView({ link: null, online: false }).state, "unknown");
+  assert.equal(settingsView({ link: ACTIVE }).offline, "");
+});
+
+test("agendaSettingsView: « Délier » asks first — « Oui, délier » or keep the link", () => {
+  const v = settingsView({ link: ACTIVE, confirming: true });
+  assert.deepEqual(v.confirm, { question: SETTINGS_TEXTS.unlinkQuestion, yes: SETTINGS_TEXTS.unlinkConfirm, no: SETTINGS_TEXTS.unlinkCancel });
+  assert.equal(v.buttons.unlink, false, "la question remplace le bouton");
+  assert.equal(SETTINGS_TEXTS.unlinkConfirm, "Oui, délier");
+  assert.equal(settingsView({ link: RECONNECT, confirming: true }).confirm?.yes, "Oui, délier");
+  assert.equal(settingsView({ link: { linked: false }, confirming: true }).confirm, null, "rien à délier");
+  assert.equal(settingsView({ link: null, confirming: true }).confirm, null);
+  assert.equal(settingsView({ link: ACTIVE, busy: "finishing", confirming: true }).confirm, null);
+});
+
+// --- Lier : départ, fin, retour trop vieux, liaison abandonnée -------------------------------------
+
+test("startResult: leave only for the consent screen of Google; otherwise a message and no departure", () => {
+  const url = `${SERVER_GOOGLE_AUTH_URL}?client_id=x&state=${STATE}`;
+  assert.deepEqual(startResult({ status: 200, body: { url } }), { url });
+  for (const bad of ["https://example.test/o/oauth2/v2/auth", "javascript:alert(1)", "", 3, null]) {
+    const r = startResult({ status: 200, body: { url: bad } });
+    assert.equal(r.url, undefined, String(bad));
+    assert.equal(r.message, SETTINGS_TEXTS.linkNotDone);
+  }
+  assert.match(startResult({ status: 429, body: {}, retryAfter: "600" }).message, /trop d'essais.*10 min/i);
+  assert.match(startResult({ error: "offline" }).message, /pas de réseau/i);
+  assert.match(startResult({ error: "timeout" }).message, /ne répond pas/i);
+  assert.match(startResult({ status: 503, body: {} }).message, /ne répond pas/i);
+  assert.equal(startResult({ status: 401, body: {} }).message, SETTINGS_TEXTS.linkNotDone);
+  assert.equal(startResult({ status: 200, body: { linked: true } }).message, SETTINGS_TEXTS.linkNotDone, "un 200 sans adresse n'est jamais « lié »");
+  assert.equal(startResult(undefined).message, SETTINGS_TEXTS.linkNotDone);
+});
+
+test("messageAfterFinish: a clear answer speaks for itself; a lost answer is settled by « status »", () => {
+  const ok = { status: 200, body: { linked: true, status: "active", calendarList: true } };
+  assert.equal(messageAfterFinish(ok, null), "Google Agenda est lié.");
+  assert.match(messageAfterFinish({ status: 400, body: { error: "bad_state" } }, ACTIVE), /expiré.*recommence/i, "un refus net reste un refus, même si un ancien lien existe");
+  for (const lost of [{ error: "timeout" }, { error: "network" }, { status: 503, body: {} }, { status: 500, body: {} }]) {
+    assert.equal(messageAfterFinish(lost, ACTIVE), "Google Agenda est lié.", JSON.stringify(lost));
+    assert.match(messageAfterFinish(lost, { ...ACTIVE, calendarList: false }), /agenda principal/i);
+    assert.match(messageAfterFinish(lost, { linked: false }), /ne répond pas/i);
+    assert.match(messageAfterFinish(lost, RECONNECT), /ne répond pas/i);
+    assert.match(messageAfterFinish(lost, null), /ne répond pas/i);
+  }
+  assert.match(messageAfterFinish({ error: "offline" }, ACTIVE), /pas de réseau/i, "hors-ligne : la réponse n'est pas perdue, la demande n'est jamais partie");
+});
+
+test("linkMessage: a return that waited too long for the session says it expired", () => {
+  assert.match(linkMessage({ returned: "expired" }), /expiré.*recommence/i);
+});
+
+test("isReturnFresh: 10 minutes at most after the return, never from the future", () => {
+  const entry = { kind: "granted", code: "c", state: STATE, at: NOW };
+  assert.equal(isReturnFresh(entry, NOW), true);
+  assert.equal(isReturnFresh(entry, NOW + RETURN_MAX_AGE_MS), true);
+  assert.equal(isReturnFresh(entry, NOW + RETURN_MAX_AGE_MS + 1), false);
+  assert.equal(isReturnFresh(entry, NOW - 1), false);
+  for (const bad of [null, {}, { at: "hier" }]) assert.equal(isReturnFresh(bad, NOW), false);
+  assert.equal(isReturnFresh(entry, Number.NaN), false);
+});
+
+test("linkAbandoned: only after a departure, and never while a « start » or « finish » is under way", () => {
+  assert.equal(linkAbandoned({ startedAt: NOW, inFlight: false }), true);
+  assert.equal(linkAbandoned({ startedAt: NOW, inFlight: true }), false);
+  assert.equal(linkAbandoned({ startedAt: null, inFlight: false }), false);
+  assert.equal(linkAbandoned({ startedAt: undefined, inFlight: false }), false);
+  assert.equal(linkAbandoned({}), false);
+  assert.equal(SETTINGS_TEXTS.linkNotDone, "La liaison n'a pas abouti. Réessaie.");
+  assert.equal(linkMessage(undefined), SETTINGS_TEXTS.linkNotDone, "même texte que l'échec générique de la liaison");
+});
+
+// --- Délier --------------------------------------------------------------------------------------
+
+test("unlinkClearsCopy: the copy goes as soon as the server answers « no longer linked », revoked or not", () => {
+  assert.equal(unlinkClearsCopy({ status: 200, body: { linked: false, revoked: true } }), true);
+  assert.equal(unlinkClearsCopy({ status: 200, body: { linked: false, revoked: false } }), true);
+  for (const kept of [{ error: "offline" }, { error: "timeout" }, { error: "network" }, { status: 503, body: {} }, { status: 500, body: {} },
+    { status: 429, body: {} }, { status: 401, body: {} }, { status: 200, body: { linked: true } }, { status: 200, body: null }, null]) {
+    assert.equal(unlinkClearsCopy(kept), false, JSON.stringify(kept));
+  }
+});
+
+test("unlinkMessage: done, done without Google's word, or nothing changed", () => {
+  assert.equal(unlinkMessage({ status: 200, body: { linked: false, revoked: true } }), "Google Agenda est délié.");
+  const unconfirmed = unlinkMessage({ status: 200, body: { linked: false, revoked: false } });
+  assert.match(unconfirmed, /délié/i);
+  assert.match(unconfirmed, /compte Google/i, "conseille de retirer l'accès dans le compte Google");
+  assert.match(unlinkMessage({ error: "offline" }), /pas de réseau.*reste/i);
+  assert.match(unlinkMessage({ error: "timeout" }), /ne répond pas/i);
+  assert.match(unlinkMessage({ status: 503, body: {} }), /ne répond pas/i);
+  assert.match(unlinkMessage({ status: 429, body: {}, retryAfter: "120" }), /2 min/);
+  assert.match(unlinkMessage({ status: 401, body: {} }), /réessaie/i);
+  assert.match(unlinkMessage(null), /réessaie/i);
+});
+
+// --- Choix des agendas -------------------------------------------------------------------------------
+
+test("readCalendars: id, name (plain text, cleaned), primary, ticked; malformed entries left out", () => {
+  const reply = { status: 200, body: { calendarList: true, calendars: [
+    { id: "principal", summary: "Agenda principal", primary: true, selected: true },
+    { id: "sport", summary: "  Sport\n du  soir ", primary: false, selected: false },
+    { id: "vide", summary: "", primary: false, selected: false },
+    { id: "html", summary: "<img src=x onerror=1>", primary: false, selected: true },
+    { id: "long", summary: "A".repeat(500), primary: false, selected: false },
+    { id: "", summary: "sans id" }, { summary: "sans id" }, { id: 4, summary: "id nombre" }, null, "texte",
+    { id: "sport", summary: "doublon", primary: false, selected: true },
+  ] } };
+  const read = readCalendars(reply);
+  assert.equal(read.calendarList, true);
+  assert.deepEqual(read.calendars.map((c) => c.id), ["principal", "sport", "vide", "html", "long"]);
+  assert.deepEqual(read.calendars[0], { id: "principal", name: "Agenda principal", primary: true, selected: true });
+  assert.equal(read.calendars[1].name, "Sport du soir");
+  assert.equal(read.calendars[1].selected, false);
+  assert.equal(read.calendars[2].name, SETTINGS_TEXTS.noName);
+  assert.equal(read.calendars[3].name, "<img src=x onerror=1>", "un nom reste du TEXTE : l'appelant le pose avec textContent");
+  assert.equal(read.calendars[4].name.length, 200);
+  assert.ok(read.calendars[4].name.endsWith("…"));
+  assert.equal(readCalendars({ status: 200, body: { calendarList: false, calendars: [{ id: "principal", summary: "P", primary: true, selected: true }] } }).calendarList, false);
+  for (const bad of [{ status: 200, body: { calendarList: true } }, { status: 200, body: { calendars: [] } }, { status: 409, body: { error: "not_linked" } }, { error: "offline" }, null]) {
+    assert.equal(readCalendars(bad), null, JSON.stringify(bad));
+  }
+});
+
+test("readSavedSelection: the ids the server kept, or null", () => {
+  assert.deepEqual(readSavedSelection({ status: 200, body: { ok: true, selected: ["principal", "sport"] } }), ["principal", "sport"]);
+  assert.deepEqual(readSavedSelection({ status: 200, body: { ok: true, selected: [] } }), []);
+  for (const bad of [{ status: 200, body: { ok: true } }, { status: 200, body: { ok: true, selected: [1] } }, { status: 200, body: { selected: ["a"] } }, { status: 400, body: { error: "bad_calendars" } }, { error: "timeout" }, null]) {
+    assert.equal(readSavedSelection(bad), null, JSON.stringify(bad));
+  }
+});
+
+test("toggleCalendar: tick adds, untick removes; the last ticked agenda cannot be unticked", () => {
+  assert.deepEqual(toggleCalendar(["principal"], "sport", true), { selected: ["principal", "sport"] });
+  assert.deepEqual(toggleCalendar(["principal", "sport"], "sport", true), { selected: ["principal", "sport"] }, "déjà coché : rien en double");
+  assert.deepEqual(toggleCalendar(["principal", "sport"], "principal", false), { selected: ["sport"] });
+  assert.deepEqual(toggleCalendar(["principal"], "principal", false), { refused: true, message: SETTINGS_TEXTS.keepOneCalendar });
+  assert.deepEqual(toggleCalendar([], "sport", true), { selected: ["sport"] }, "un choix vide (ancienne donnée) se remplit");
+  assert.deepEqual(toggleCalendar(["principal"], "sport", false), { selected: ["principal"] }, "décocher ce qui ne l'est pas ne change rien");
+  const before = ["principal", "sport"];
+  toggleCalendar(before, "principal", false);
+  assert.deepEqual(before, ["principal", "sport"], "le choix reçu n'est jamais modifié sur place");
+  assert.match(SETTINGS_TEXTS.keepOneCalendar, /^Garde au moins un agenda coché/);
+});
+
+test("linkChange: a 409 says the link changed elsewhere", () => {
+  assert.equal(linkChange({ status: 409, body: { error: "needs_reconnect" } }), "reconnect");
+  assert.equal(linkChange({ status: 409, body: { error: "not_linked" } }), "none");
+  for (const other of [{ status: 409, body: {} }, { status: 200, body: {} }, { status: 503, body: { error: "google_unavailable" } }, { error: "offline" }, null]) {
+    assert.equal(linkChange(other), null, JSON.stringify(other));
+  }
+});
+
+test("calendarsMessage: neutral words for reading the list or saving a choice", () => {
+  for (const purpose of ["list", "save"]) {
+    assert.match(calendarsMessage({ error: "offline" }, purpose), /pas de réseau/i);
+    assert.match(calendarsMessage({ error: "timeout" }, purpose), /ne répond pas/i);
+    assert.match(calendarsMessage({ status: 503, body: { error: "google_unavailable" } }, purpose), /ne répond pas/i);
+    assert.match(calendarsMessage({ status: 429, body: {}, retryAfter: "30" }, purpose), /1 min/);
+    assert.equal(calendarsMessage({ status: 409, body: { error: "needs_reconnect" } }, purpose), SETTINGS_TEXTS.reconnect);
+    assert.match(calendarsMessage({ status: 409, body: { error: "not_linked" } }, purpose), /plus lié/i);
+  }
+  assert.match(calendarsMessage({ status: 400, body: {} }, "list"), /liste.*réessaie/i);
+  assert.match(calendarsMessage({ status: 400, body: { error: "bad_calendars" } }, "save"), /choix.*pas été enregistré.*réessaie/i);
+  assert.match(calendarsMessage(null, "save"), /réessaie/i);
+});
+
+// --- Les textes des Réglages --------------------------------------------------------------------------
+
+test("every new Settings text speaks to « tu », with no error word, no exclamation, no red word", () => {
+  const replies = [{ status: 200, body: { linked: false, revoked: true } }, { status: 200, body: { linked: false, revoked: false } },
+    { error: "offline" }, { error: "timeout" }, { status: 503, body: {} }, { status: 429, body: {}, retryAfter: "90" }, { status: 401, body: {} },
+    { status: 409, body: { error: "not_linked" } }, { status: 409, body: { error: "needs_reconnect" } }, { status: 400, body: {} }, null];
+  const texts = [
+    ...Object.values(SETTINGS_TEXTS),
+    ...SETTINGS_SEEN,
+    ...replies.map(unlinkMessage),
+    ...replies.flatMap((r) => [calendarsMessage(r, "list"), calendarsMessage(r, "save"), startResult(r).message]),
+    linkMessage({ returned: "expired" }),
+  ].filter((t) => typeof t === "string" && t !== "");
+  assert.ok(Object.keys(SETTINGS_TEXTS).length >= 20);
+  for (const text of texts) {
+    assert.doesNotMatch(text, /\b(vous|votre|vos)\b/i, text);
+    assert.doesNotMatch(text, /\b\w+ez\b/i, `forme en « -ez » : ${text}`);
+    assert.doesNotMatch(text, /erreur|échec|!/i, text);
+  }
+  assert.ok(Object.isFrozen(SETTINGS_TEXTS));
 });
 
 // --- Pureté ---------------------------------------------------------------------------------------
