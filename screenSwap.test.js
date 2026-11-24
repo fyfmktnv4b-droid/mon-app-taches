@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { showAfterLoading, settlesWithin, createMenuSwap, LOADING_DELAY_MS, FLUSH_WAIT_MS } from "./screenSwap.js";
+import { showAfterLoading, settlesWithin, createMenuSwap, LOADING_DELAY_MS, FLUSH_WAIT_MS, AGENDA_STATUS_WAIT_MS } from "./screenSwap.js";
 
 // Minuteurs factices : le temps n'avance que quand le test le dit.
 function fakeTimers() {
@@ -40,6 +40,19 @@ function screen({ wanted = () => true, immediately = false } = {}) {
 test("les délais : « Chargement… » à 300 ms, envoi attendu 2 s au plus", () => {
   assert.equal(LOADING_DELAY_MS, 300);
   assert.equal(FLUSH_WAIT_MS, 2000);
+});
+
+test("Réglages : la réponse « status » de l'agenda est attendue 300 ms au plus, puis le bloc se dessine sans elle", async () => {
+  assert.equal(AGENDA_STATUS_WAIT_MS, 300);
+  const timers = fakeTimers();
+  const never = new Promise(() => {});
+  const waited = settlesWithin(never, AGENDA_STATUS_WAIT_MS, timers);
+  let result = null;
+  waited.then((v) => { result = v; });
+  await timers.advance(AGENDA_STATUS_WAIT_MS - 1);
+  assert.equal(result, null, "encore en attente à 299 ms");
+  await timers.advance(1);
+  assert.equal(result, false, "à 300 ms : on dessine sans la réponse");
 });
 
 test("lecture rapide : jamais de « Chargement… », l'écran arrive en un coup", async () => {

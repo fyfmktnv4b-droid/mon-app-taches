@@ -27,7 +27,7 @@ import { openBilanScreen } from "./bilanScreen.js";
 import { closeFooterHtml } from "./closeFooter.js";
 import { takeOpenRequest } from "./openRequest.js";
 import { agendaLink, mountAgendaSettings } from "./agendaSettings.js";
-import { settlesWithin, showAfterLoading, createMenuSwap, FLUSH_WAIT_MS } from "./screenSwap.js";
+import { settlesWithin, showAfterLoading, createMenuSwap, FLUSH_WAIT_MS, AGENDA_STATUS_WAIT_MS } from "./screenSwap.js";
 import { MORNING_KEYS, MORNING_LABELS, SKIP_KEY, isChecked, isMorningDone, shouldShowRoutine } from "./routineLogic.js";
 
 if ("serviceWorker" in navigator) {
@@ -819,9 +819,12 @@ async function renderHistoryView() {
 
 async function renderSettingsView() {
   // Google Agenda : copie locale puis un « status », lus EN MÊME TEMPS que les
-  // réglages ; l'écran apparaît en un coup, jamais « pas lié » avant de savoir.
+  // réglages. Une fois les réglages lus, « status » est attendu
+  // AGENDA_STATUS_WAIT_MS au plus ; ensuite le bloc se dessine (copie, ligne
+  // neutre ou « Liaison… en cours ») et se met à jour sur place.
   const agendaUser = agendaAccount();
-  const agendaReady = agendaUser ? agendaLink.openSettings(agendaUser).catch(() => {}) : Promise.resolve();
+  const agendaOpening = agendaUser ? agendaLink.openSettings(agendaUser) : null;
+  const agendaSettled = () => (agendaOpening ? settlesWithin(agendaOpening.status, AGENDA_STATUS_WAIT_MS) : Promise.resolve());
   const agendaOnline = () => authState === "verified";
   // getSettings() goes through supabase.auth.getUser() (network-dependent),
   // so offline it throws before anything is rendered — leaving the previous
@@ -830,7 +833,7 @@ async function renderSettingsView() {
   try {
     settings = await getSettings();
   } catch (_err) {
-    await agendaReady;
+    await agendaSettled();
     if (currentView !== "settings") return; // voir render
     setHeader("Réglages");
     mainView.dataset.view = "settings";
@@ -843,7 +846,7 @@ async function renderSettingsView() {
   // The flag is account-wide; the subscription is per-device. Only claim
   // notifications are on when this device is actually subscribed too.
   const subscribed = await hasPushSubscription();
-  await agendaReady;
+  await agendaSettled();
   if (currentView !== "settings") return; // voir render
   const notificationsOn = settings.notifications_enabled && subscribed;
   setHeader("Réglages");

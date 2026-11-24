@@ -9,6 +9,10 @@ export const LOADING_DELAY_MS = 300;
 // Envoi de la file avant d'entrer dans l'app : on cesse d'ATTENDRE au bout de
 // ce délai, l'envoi continue en arrière-plan (voir settlesWithin).
 export const FLUSH_WAIT_MS = 2000;
+// Réglages : la réponse « status » de Google Agenda est attendue au plus ce
+// délai, une fois les réglages lus ; ensuite le bloc se dessine (copie locale,
+// ligne neutre ou « Liaison… en cours ») et se met à jour sur place.
+export const AGENDA_STATUS_WAIT_MS = 300;
 
 // Vrai si la promesse s'est terminée (réussie ou non) avant le délai ; sinon
 // elle continue en arrière-plan, on cesse simplement de l'attendre. Rien n'est

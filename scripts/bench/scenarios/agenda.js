@@ -3,7 +3,7 @@
 // Écrit AVANT le code de l'app : il doit échouer sur la v45 (aucune liaison,
 // aucun bandeau), puis passer quand la publication 1 est faite.
 //
-// Les 14 points sont indépendants (un compte neuf chacun) ; tous sont joués,
+// Les 15 points sont indépendants (un compte neuf chacun) ; tous sont joués,
 // et le scénario échoue à la fin avec la liste de ceux qui ont échoué.
 //   1. Sans lien : aucun bandeau, aucun appel à la fonction ni à Google sur
 //      « Aujourd'hui », de toute la session (Réglages : un appel « status » au plus).
@@ -41,6 +41,10 @@
 //      copie, elle reste affichée (« copie de HH:MM ») ; sans copie (autre
 //      appareil dans la même minute), un message neutre. Aucune erreur, pas de
 //      rouge, pas de nouvel essai en rafale.
+//  15. « status » lent (5 s), lien existant, aucune copie sur l'appareil : les
+//      Réglages arrivent sans attendre la fonction (moins de 1 s), avec la ligne
+//      neutre (jamais « Pas encore lié ») ; à la réponse, le bloc passe à « Lié… »
+//      sur place (ni l'écran ni le bloc redessinés), un seul « status ».
 //
 // CONTRAT D'INTERFACE (l'app devra le suivre) :
 //   Bandeau : #agenda-block (élément gardé d'un rendu à l'autre, sous la
@@ -60,6 +64,7 @@
 // Le banc ne parle jamais à Google : voir fakeGoogle.js et fakeAgenda.js.
 import { randomUUID } from "node:crypto";
 import { AGENDA_RETURN_PATH } from "../fakeGoogle.js";
+import { SETTINGS_TEXTS } from "../../../agendaLogic.js";
 
 export const name = "Agenda Google (P1) : liaison, bandeau en lecture seule, copie locale";
 
@@ -67,6 +72,8 @@ const PASSWORD = "mot-de-passe-du-banc"; // n'existe que dans le faux serveur
 const WIDTHS = [320, 375, 390];
 const MIN_TOUCH = 44;
 const SHORT = 6000;
+const STATUS_SLOW_MS = 5000; // point 15 : fonction agenda lente
+const SETTINGS_MAX_MS = 1000; // point 15 : Réglages affichés avant ce délai
 const SAVED_SWITCH = "Ce réglage est enregistré.";
 const CLOCK_KEY = "__benchClockOffset";
 const q = JSON.stringify;
@@ -857,6 +864,40 @@ export async function run({ page, fake, appOrigin, log }) {
       must(noCopy.offCount === 0, `sans copie : couleurs hors des variables de :root (${noCopy.off.join(" ; ")})`);
       must(noCopy.red.length === 0, `sans copie : message en rouge (${noCopy.red.join(" ; ")})`);
     });
+
+    // 15. « status » lent : les Réglages n'attendent pas la fonction.
+    await point(15, "status lent (5 s) : Réglages sans attendre, ligne neutre puis mise à jour sur place, un seul « status »", async () => {
+      await freshSession(ctx, "p15", { linked: true, events: EVENTS });
+      fake.agenda.setDelay(STATUS_SLOW_MS);
+      const statusBefore = fake.agenda.callsOf("status").length;
+      await page.tapSelector("#menu-toggle");
+      await page.waitFor(`!document.getElementById("menu-panel").hidden`, { label: "le menu" });
+      const t0 = Date.now();
+      await page.tapSelector("#nav-settings");
+      await page.waitFor(`${isSettings} && !!document.getElementById("settings-form") && !!document.getElementById("agenda-settings")`, { timeout: STATUS_SLOW_MS + 3000, label: "les Réglages avec la section Agenda" });
+      const shownMs = Date.now() - t0;
+      must(shownMs < SETTINGS_MAX_MS, `Réglages affichés en ${shownMs} ms avec « status » à ${STATUS_SLOW_MS} ms (moins de ${SETTINGS_MAX_MS} attendu)`);
+      const line = `(document.querySelector("#agenda-settings > div > p")?.textContent ?? "")`;
+      const first = await page.evaluate(line);
+      must(first === SETTINGS_TEXTS.unknown, `première ligne du bloc sans copie ni réponse : « ${first} » (ligne neutre attendue)`);
+      await page.evaluate(`(document.getElementById("agenda-settings").__benchMark = 1, document.getElementById("settings-form").__benchMark = 1, true)`);
+      // Toutes les lignes vues jusqu'à la réponse : jamais « pas lié ».
+      const seen = new Set([first]);
+      const end = Date.now() + STATUS_SLOW_MS + 3000;
+      let current = first;
+      while (Date.now() < end && current !== SETTINGS_TEXTS.active) {
+        await new Promise((ok) => setTimeout(ok, 100));
+        current = await page.evaluate(line);
+        seen.add(current);
+      }
+      must(current === SETTINGS_TEXTS.active, `après la réponse de « status » : « ${current} » (« Lié… » attendu)`);
+      must(!seen.has(SETTINGS_TEXTS.notLinked), "« Pas encore lié » affiché avant la réponse de « status »");
+      must(await page.evaluate(`document.getElementById("agenda-settings")?.__benchMark === 1 && document.getElementById("settings-form")?.__benchMark === 1`), "les Réglages ont été redessinés au lieu d'une mise à jour sur place");
+      await new Promise((ok) => setTimeout(ok, 1000));
+      const statusCalls = fake.agenda.callsOf("status").length - statusBefore;
+      must(statusCalls === 1, `${statusCalls} appel(s) « status » (1 attendu)`);
+      log(`point 15 — mesures : Réglages affichés en ${shownMs} ms ; lignes vues : ${[...seen].map((s) => `« ${s.slice(0, 30)}… »`).join(" puis ")} ; ${statusCalls} « status »`);
+    });
   } finally {
     await setClock(page, null).catch(() => {});
     await removeInstrument();
@@ -864,6 +905,6 @@ export async function run({ page, fake, appOrigin, log }) {
   }
 
   if (problems.length) {
-    throw new Error(`${problems.length} point(s) sur 14 en échec :\n    ${problems.join("\n    ")}`);
+    throw new Error(`${problems.length} point(s) sur 15 en échec :\n    ${problems.join("\n    ")}`);
   }
 }

@@ -137,18 +137,30 @@ export function createAgendaLink({ api, storage, cache, now, navigate, onChange 
     return quietly(() => cache.saveLink(userId, { status, calendarList, selectedCount }));
   }
 
-  // Ouverture des Réglages : la copie locale, puis un seul « status ».
-  async function openSettings(userId) {
+  // Ouverture des Réglages : la copie locale, puis un seul « status ». Rend deux
+  // attentes : `copy` (la copie lue, sans réseau, sans attendre « finish ») et
+  // `status` (la réponse appliquée). Aucune des deux n'échoue. Tant que rien
+  // n'est su, le bloc montre la ligne neutre, ou « Liaison… en cours » pendant
+  // « finish » ; jamais « pas lié » avant la réponse (agendaSettingsView).
+  function openSettings(userId) {
     const round = generation;
-    if (!link) {
-      const copy = linkFromCache(await quietly(() => cache.read(userId)));
-      if (round !== generation) return;
-      if (copy && !link) {
-        link = copy;
-        changed();
-      }
+    const copy = readCopy(userId, round);
+    const status = copy.then(() => refreshStatus(userId, round)).catch(() => {});
+    return { copy, status };
+  }
+
+  async function readCopy(userId, round) {
+    if (link) return;
+    const copy = linkFromCache(await quietly(() => cache.read(userId)));
+    if (round !== generation) return;
+    if (copy && !link) {
+      link = copy;
+      changed();
     }
-    if (finishing) await finishing;
+  }
+
+  async function refreshStatus(userId, round) {
+    if (finishing) await finishing.catch(() => {});
     if (round !== generation) return;
     const reply = await api.call("status", {}, { userId });
     if (round !== generation) return;

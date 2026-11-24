@@ -79,18 +79,37 @@ test("app.js reports an abandoned link on pageshow (restored page) and on return
     "au retour au premier plan (visible), et seulement là");
 });
 
-test("app.js waits for the agenda state inside the Settings swap, and draws the block online and offline", () => {
+test("app.js: Settings wait for the agenda « status » AGENDA_STATUS_WAIT_MS at most, never for the network itself, online and offline", () => {
   const body = fnBody("renderSettingsView");
+  assert.match(app(), /import \{[^}]*\bAGENDA_STATUS_WAIT_MS\b[^}]*\} from "\.\/screenSwap\.js";/);
   const opening = body.indexOf("agendaLink.openSettings(");
-  assert.ok(opening !== -1 && opening < body.indexOf("getSettings()"), "status part en même temps que la lecture des réglages");
+  assert.ok(opening !== -1 && opening < body.indexOf("getSettings()"), "copie et status partent en même temps que la lecture des réglages");
+  // La seule attente liée à l'agenda : la réponse « status », plafonnée.
+  assert.match(body, /const agendaSettled = \(\) => \(agendaOpening \? settlesWithin\(agendaOpening\.status, AGENDA_STATUS_WAIT_MS\) : Promise\.resolve\(\)\);/);
+  const agendaAwaits = body.split("\n").filter((line) => /\bawait\b/.test(line) && /agenda/i.test(line)).map((line) => line.trim());
+  assert.deepEqual(agendaAwaits, ["await agendaSettled();", "await agendaSettled();"], "aucune autre attente de l'agenda (ni openSettings, ni status sans plafond)");
   const mounts = [...body.matchAll(/mountAgendaSettings\(/g)].map((m) => m.index);
   assert.equal(mounts.length, 2, "en ligne et hors-ligne");
-  // Chaque dessin (hors-ligne, puis en ligne) a SA propre attente de l'état, placée
-  // après le dessin précédent : aucun des deux ne montre « pas lié » avant de savoir.
+  // Chaque dessin (hors-ligne, puis en ligne) a sa propre attente plafonnée,
+  // après le dessin précédent ; passé le plafond, le bloc se met à jour sur place.
   let from = 0;
   for (const at of mounts) {
-    const wait = body.indexOf("await agendaReady", from);
-    assert.ok(wait !== -1 && wait < at, "dessiné une fois l'état connu : pas de saut");
+    const wait = body.indexOf("await agendaSettled();", from);
+    assert.ok(wait !== -1 && wait < at, "attente plafonnée avant chaque dessin");
     from = at;
+  }
+});
+
+test("agendaSettings.js: a tab storage that refuses access (private browsing) neither breaks the import nor the return check", async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get() { throw new Error("SecurityError : accès refusé"); } });
+  try {
+    const { agendaLink } = await import("./agendaSettings.js");
+    assert.equal(agendaLink.takeReturn(), false);
+    assert.equal(agendaLink.takeSettingsRequest(), false);
+    assert.equal(agendaLink.signedOut(), "");
+  } finally {
+    if (had) Object.defineProperty(globalThis, "sessionStorage", had);
+    else delete globalThis.sessionStorage;
   }
 });

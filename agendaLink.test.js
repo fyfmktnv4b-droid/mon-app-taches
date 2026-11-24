@@ -190,13 +190,13 @@ test("a lost finish answer: « status » decides the message (linked after all, 
   const linked = setup({ stored: granted(), answers: { finish: { error: "timeout" }, status: STATUS_ACTIVE } });
   linked.link.takeReturn();
   await linked.link.sessionVerified(USER);
-  await linked.link.openSettings(USER);
+  await linked.link.openSettings(USER).status;
   assert.equal(linked.link.snapshot().message, "Google Agenda est lié.");
 
   const notLinked = setup({ stored: granted(), answers: { finish: { error: "timeout" }, status: ok({ linked: false }) } });
   notLinked.link.takeReturn();
   await notLinked.link.sessionVerified(USER);
-  await notLinked.link.openSettings(USER);
+  await notLinked.link.openSettings(USER).status;
   assert.match(notLinked.link.snapshot().message, /ne répond pas/i);
 });
 
@@ -204,7 +204,7 @@ test("Settings wait for finish before asking « status » (never a « not linked
   const { link, api } = setup({ stored: granted(), answers: { finish: "hold", status: STATUS_ACTIVE } });
   link.takeReturn();
   const verified = link.sessionVerified(USER);
-  const opened = link.openSettings(USER);
+  const opened = link.openSettings(USER).status;
   await flush();
   assert.equal(api.of("status").length, 0, "status attend la fin de finish");
   api.held[0].resolve(FINISH_OK);
@@ -246,7 +246,7 @@ test("signed out with nothing waiting: no message", () => {
 
 test("sign-out forgets everything in memory and in the tab storage (key and message)", async () => {
   const { link, storage } = setup({ answers: { status: STATUS_ACTIVE } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   storage.setItem(RETURN_KEY, JSON.stringify(granted()));
   link.signedOut();
   assert.equal(storage.getItem(RETURN_KEY), null);
@@ -293,7 +293,7 @@ test("the verified session also drops a local copy left by another account", asy
 test("opening Settings: the local copy first, then one « status », which is saved", async () => {
   const cache = fakeCache({ [USER]: { status: "reconnect", calendarList: true, selectedCount: 3, fetchedAt: null, days: null } });
   const { link, api } = setup({ cache, answers: { status: "hold" } });
-  const opened = link.openSettings(USER);
+  const opened = link.openSettings(USER).status;
   await flush();
   assert.equal(link.view({}).state, "reconnect", "la copie locale tant que status n'a pas répondu");
   api.held[0].resolve(STATUS_ACTIVE);
@@ -306,7 +306,7 @@ test("opening Settings: the local copy first, then one « status », which is sa
 test("« status » says not linked (unlinked elsewhere): the local copy is cleared", async () => {
   const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 1, fetchedAt: null, days: null } });
   const { link } = setup({ cache, answers: { status: ok({ linked: false }) } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   assert.equal(cache.cleared(), 1);
   assert.equal(link.view({}).state, "none");
 });
@@ -314,19 +314,115 @@ test("« status » says not linked (unlinked elsewhere): the local copy is clear
 test("« status » fails: the local copy stays on screen, no message; no copy: unknown, no button", async () => {
   const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 2, fetchedAt: null, days: null } });
   const withCopy = setup({ cache, answers: { status: { error: "timeout" } } });
-  await withCopy.link.openSettings(USER);
+  await withCopy.link.openSettings(USER).status;
   assert.equal(withCopy.link.view({}).state, "active");
   assert.equal(withCopy.link.snapshot().message, "");
   const without = setup({ answers: { status: { status: 503, body: {}, retryAfter: null } } });
-  await without.link.openSettings(USER);
+  await without.link.openSettings(USER).status;
   assert.equal(without.link.view({}).state, "unknown");
   assert.equal(without.cache.cleared(), 0);
+});
+
+// Settled : la promesse est-elle terminée maintenant (sans attendre) ?
+const isSettled = async (promise) => {
+  let done = false;
+  promise.then(() => { done = true; }, () => { done = true; });
+  await flush();
+  return done;
+};
+
+test("opening Settings gives two waits: the local copy at once, « status » when it answers", async () => {
+  const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 2, fetchedAt: null, days: null } });
+  const { link, api } = setup({ cache, answers: { status: "hold" } });
+  const { copy, status } = link.openSettings(USER);
+  assert.equal(await isSettled(copy), true, "la copie locale ne dépend pas du réseau");
+  assert.equal(await isSettled(status), false, "status n'a pas répondu");
+  assert.equal(link.view({}).state, "active", "le bloc se dessine depuis la copie");
+  assert.equal(api.of("status").length, 1);
+  api.held[0].resolve(STATUS_ACTIVE);
+  assert.equal(await isSettled(status), true);
+});
+
+test("no local copy and no « status » answer yet: the neutral line (D6), never « pas lié »; then the answer", async () => {
+  const { link, api } = setup({ answers: { status: "hold" } });
+  const { copy, status } = link.openSettings(USER);
+  await copy;
+  const before = link.view({});
+  assert.equal(before.state, "unknown");
+  assert.equal(before.line, SETTINGS_TEXTS.unknown);
+  assert.notEqual(before.line, SETTINGS_TEXTS.notLinked);
+  assert.deepEqual(Object.values(before.buttons), [false, false, false, false], "aucun bouton tant qu'on ne sait pas");
+  api.held[0].resolve(ok({ linked: false }));
+  await status;
+  assert.equal(link.view({}).state, "none", "« pas lié » seulement après la réponse");
+});
+
+test("just after a Google return (finish under way): « Liaison avec Google en cours… » until finish ends, the copy wait does not wait for finish", async () => {
+  for (const [label, finishAnswer, afterFinish] of [["finish réussi", FINISH_OK, "active"], ["finish perdu", { error: "timeout" }, "unknown"]]) {
+    const { link, api } = setup({ stored: granted(), answers: { finish: "hold", status: "hold" } });
+    link.takeReturn();
+    const verified = link.sessionVerified(USER);
+    const { copy, status } = link.openSettings(USER);
+    assert.equal(await isSettled(copy), true, `${label} : la copie n'attend pas finish`);
+    const during = link.view({});
+    assert.equal(during.state, "linking", label);
+    assert.equal(during.line, SETTINGS_TEXTS.linking, label);
+    assert.equal(during.line, "Liaison avec Google en cours…");
+    assert.deepEqual(Object.values(during.buttons), [false, false, false, false], label);
+    assert.equal(api.of("status").length, 0, `${label} : status attend la fin de finish`);
+    api.held[0].resolve(finishAnswer);
+    await verified;
+    await flush();
+    const after = link.view({});
+    assert.equal(after.state, afterFinish, `${label} : après finish, avant status`);
+    assert.notEqual(after.state, "none", `${label} : jamais « pas lié » avant la réponse de status`);
+    assert.equal(api.of("status").length, 1, label);
+    api.held[1].resolve(STATUS_ACTIVE);
+    await status;
+    assert.equal(link.view({}).state, "active", label);
+  }
+});
+
+test("the five functions app.js calls never throw: storage missing, throwing or unreadable; local copy failing at once or later", async () => {
+  const boom = () => { throw new Error("cassé"); };
+  const storages = [
+    ["absent", null],
+    ["tout lève", { getItem: boom, setItem: boom, removeItem: boom }],
+    ["effacement qui lève", { getItem: () => JSON.stringify(granted()), setItem: boom, removeItem: boom }],
+    ["valeur illisible", { getItem: (k) => (k === RETURN_KEY ? "{cassé" : null), setItem() {}, removeItem() {} }],
+    ["valeur énorme", { getItem: () => "x".repeat(1_000_000), setItem() {}, removeItem() {} }],
+  ];
+  const caches = [
+    ["copie en échec plus tard", { read: async () => boom(), saveLink: async () => boom(), clear: async () => boom() }],
+    ["copie en échec tout de suite", { read: boom, saveLink: boom, clear: boom }],
+  ];
+  for (const [sLabel, storage] of storages) {
+    for (const [cLabel, cache] of caches) {
+      const label = `${sLabel} / ${cLabel}`;
+      const link = createAgendaLink({ api: fakeApi(), storage, cache, now: () => T0, navigate() {}, onChange() {} });
+      assert.doesNotThrow(() => link.takeReturn(), label);
+      assert.doesNotThrow(() => link.takeSettingsRequest(), label);
+      await assert.doesNotReject(async () => link.sessionVerified(USER), label);
+      assert.doesNotThrow(() => link.cameBack(), label);
+      const { copy, status } = link.openSettings(USER);
+      await assert.doesNotReject(copy, label);
+      await assert.doesNotReject(status, label);
+      assert.doesNotThrow(() => link.signedOut(), label);
+      assert.doesNotThrow(() => link.signedOut(), label);
+    }
+  }
+  // Les deux attentes de openSettings n'échouent jamais, même si l'appel lui-même échoue.
+  const rejecting = { call: async () => { throw new Error("appel en échec"); } };
+  const link = createAgendaLink({ api: rejecting, storage: null, cache: fakeCache(), now: () => T0, navigate() {}, onChange() {} });
+  const { copy, status } = link.openSettings(USER);
+  await assert.doesNotReject(copy);
+  await assert.doesNotReject(status);
 });
 
 test("offline Settings: the local copy, greyed, and « status » is still asked only through the API (which says offline)", async () => {
   const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 2, fetchedAt: null, days: null } });
   const { link } = setup({ cache, answers: { status: { error: "offline" } } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const v = link.view({ online: false });
   assert.equal(v.state, "active");
   assert.equal(v.disabled, true);
@@ -422,7 +518,7 @@ test("« Délier »: one unlink; the copy goes as soon as the server answers, ev
   for (const revoked of [true, false]) {
     const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 1, fetchedAt: null, days: null } });
     const { link, api } = setup({ cache, answers: { status: STATUS_ACTIVE, unlink: ok({ linked: false, revoked }) } });
-    await link.openSettings(USER);
+    await link.openSettings(USER).status;
     await link.unlink(USER);
     assert.equal(api.of("unlink").length, 1);
     assert.equal(cache.cleared(), 1, `revoked: ${revoked}`);
@@ -435,7 +531,7 @@ test("« Délier » with no answer: the copy stays, the link too, a message", as
   for (const answer of [{ error: "offline" }, { error: "timeout" }, { status: 503, body: {}, retryAfter: null }]) {
     const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 1, fetchedAt: null, days: null } });
     const { link } = setup({ cache, answers: { status: STATUS_ACTIVE, unlink: answer } });
-    await link.openSettings(USER);
+    await link.openSettings(USER).status;
     await link.unlink(USER);
     assert.equal(cache.cleared(), 0, JSON.stringify(answer));
     assert.equal(link.view({}).state, "active");
@@ -445,7 +541,7 @@ test("« Délier » with no answer: the copy stays, the link too, a message", as
 
 test("a double tap on « Oui, délier » gives one unlink", async () => {
   const { link, api } = setup({ answers: { status: STATUS_ACTIVE, unlink: "hold" } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const a = link.unlink(USER);
   const b = link.unlink(USER);
   await flush();
@@ -464,7 +560,7 @@ const LIST = ok({ calendarList: true, calendars: [
 
 test("opening the choice: one « calendars » call without a choice, names as text", async () => {
   const { link, api } = setup({ answers: { status: STATUS_ACTIVE, calendars: LIST } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const r = await link.loadCalendars(USER);
   assert.deepEqual(api.of("calendars"), [{ action: "calendars", params: {}, userId: USER }]);
   assert.deepEqual(r.calendars.calendars.map((c) => c.name), ["Agenda principal", "Sport"]);
@@ -472,7 +568,7 @@ test("opening the choice: one « calendars » call without a choice, names as te
 
 test("the list cannot be read: a message; a 409 « needs_reconnect » turns the block to « Reconnecter »", async () => {
   const { link, cache } = setup({ answers: { status: STATUS_ACTIVE, calendars: { status: 409, body: { error: "needs_reconnect" }, retryAfter: null } } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const r = await link.loadCalendars(USER);
   assert.equal(r.calendars, undefined);
   assert.equal(link.snapshot().message, SETTINGS_TEXTS.reconnect);
@@ -482,7 +578,7 @@ test("the list cannot be read: a message; a 409 « needs_reconnect » turns the 
 
 test("saving a choice: the server's selection back, the count updated and saved, no « status »", async () => {
   const { link, api, cache } = setup({ answers: { status: STATUS_ACTIVE, calendars: (p) => ok({ ok: true, selected: p.selected }) } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const r = await link.saveCalendars(USER, ["principal", "sport"]);
   assert.deepEqual(r.selected, ["principal", "sport"]);
   assert.equal(link.view({}).count, "2 agendas choisis");
@@ -492,7 +588,7 @@ test("saving a choice: the server's selection back, the count updated and saved,
 
 test("saving a choice fails: no selection back, a message, nothing saved", async () => {
   const { link, cache } = setup({ answers: { status: STATUS_ACTIVE, calendars: { status: 503, body: {}, retryAfter: null } } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const before = cache.saved.length;
   const r = await link.saveCalendars(USER, ["principal", "sport"]);
   assert.equal(r.selected, undefined);
@@ -502,7 +598,7 @@ test("saving a choice fails: no selection back, a message, nothing saved", async
 
 test("no two crossing saves: a save while one is under way is refused without a call", async () => {
   const { link, api } = setup({ answers: { status: STATUS_ACTIVE, calendars: "hold" } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const first = link.saveCalendars(USER, ["principal", "sport"]);
   const second = link.saveCalendars(USER, ["principal"]);
   await flush();
@@ -514,7 +610,7 @@ test("no two crossing saves: a save while one is under way is refused without a 
 
 test("an empty choice is never sent (the last agenda stays ticked)", async () => {
   const { link, api } = setup({ answers: { status: STATUS_ACTIVE } });
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   const r = await link.saveCalendars(USER, []);
   assert.equal(r.message, SETTINGS_TEXTS.keepOneCalendar);
   assert.equal(api.of("calendars").length, 0);
@@ -525,7 +621,7 @@ test("an empty choice is never sent (the last agenda stays ticked)", async () =>
 test("every change of state is signalled to the screen", async () => {
   const { link, changes } = setup({ answers: { start: ok({ url: GOOGLE }), status: STATUS_ACTIVE } });
   const before = changes();
-  await link.openSettings(USER);
+  await link.openSettings(USER).status;
   await link.start(USER);
   link.cameBack();
   assert.ok(changes() >= before + 3);
@@ -542,12 +638,12 @@ test("nothing is written to the console, whatever happens", async () => {
     const { link } = setup({ stored: granted(), answers: { finish: { error: "network" }, status: { error: "timeout" } } });
     link.takeReturn();
     await link.sessionVerified(USER);
-    await link.openSettings(USER);
+    await link.openSettings(USER).status;
     const broken = { read: async () => { throw new Error("base"); }, saveLink: async () => { throw new Error("base"); }, clear: async () => { throw new Error("base"); } };
     const b = setup({ stored: granted(), cache: broken, answers: { finish: FINISH_OK, status: STATUS_ACTIVE, unlink: ok({ linked: false, revoked: true }) } });
     b.link.takeReturn();
     await b.link.sessionVerified(USER);
-    await b.link.openSettings(USER);
+    await b.link.openSettings(USER).status;
     await b.link.unlink(USER);
   } finally {
     for (const n of names) console[n] = original[n];
