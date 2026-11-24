@@ -19,7 +19,7 @@ const SECRETS = [CONFIG.clientSecret, ACCESS, REFRESH, "faux-code-google"];
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) });
 
 // Faux Google : `answers` est une liste de réponses (ou de fonctions), servies dans l'ordre.
-function fakeGoogle(answers, { budgetMs } = {}) {
+function fakeGoogle(answers, { budgetMs, clock } = {}) {
   const requests = [];
   const queue = [...answers];
   const fetchFn = async (url, init = {}) => {
@@ -30,10 +30,28 @@ function fakeGoogle(answers, { budgetMs } = {}) {
     if (!next) throw new Error("faux Google : demande inattendue");
     return typeof next === "function" ? next(url, init) : next;
   };
-  const provider = createGoogleProvider({ ...CONFIG, fetchFn, ...(budgetMs ? { budgetMs } : {}) });
+  const provider = createGoogleProvider({ ...CONFIG, fetchFn, ...(budgetMs ? { budgetMs } : {}), ...(clock ? { clock } : {}) });
   return { provider, requests };
 }
 const kind = (expected) => (err) => err instanceof GoogleError && err.kind === expected;
+
+// Horloge simulée : l'heure n'avance que quand le test la fait avancer, et un
+// minuteur ne part que quand le test le déclenche. Aucun minuteur réel.
+function fakeClock(start = 1_000_000) {
+  let time = start;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => time,
+    setTimeout: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    advance: (ms) => { time += ms; },
+    pending: () => [...timers.values()].map((t) => t.ms),
+    // Déclenche tous les minuteurs en attente, à l'heure actuelle (même en avance).
+    fireAll: () => { for (const [id, t] of [...timers]) { timers.delete(id); t.fn(); } },
+  };
+}
+const settle = () => new Promise((ok) => setImmediate(ok));
 
 test("addresses: the consent screen is the one the bench rewrites, and only three Google hosts are ever called", () => {
   assert.equal(GOOGLE_AUTH_ORIGIN, REAL_GOOGLE_AUTH_ORIGIN);
@@ -285,6 +303,37 @@ test("one time budget: once spent, no request is even sent; a new withBudget() s
   const second = google.provider.withBudget();
   assert.equal((await second.refreshAccessToken(REFRESH)).accessToken, ACCESS);
   assert.equal(second.authUrl("s".repeat(43)), google.provider.authUrl("s".repeat(43)));
+});
+
+test("a request cut at its time limit spends the budget, even when the clock still shows 1 ms left (simulated clock)", async () => {
+  // Cas réel mesuré : un minuteur de Node part parfois 1 ms avant que Date.now() ait
+  // atteint l'échéance. Ici l'horloge simulée le reproduit à coup sûr.
+  const clock = fakeClock();
+  const google = fakeGoogle([() => new Promise(() => {}), json(200, { items: [] })], { budgetMs: 30, clock });
+  const first = google.provider.withBudget();
+  const refresh = first.refreshAccessToken(REFRESH);
+  await settle();
+  assert.equal(google.requests.length, 1);
+  assert.deepEqual(clock.pending(), [30], "la demande est coupée au bout du budget entier");
+  clock.advance(29); // le minuteur part alors que l'horloge montre encore 1 ms
+  clock.fireAll();
+  await assert.rejects(refresh, kind("timeout"));
+  await assert.rejects(first.listCalendars(ACCESS), kind("timeout"));
+  assert.equal(google.requests.length, 1, "rien n'est envoyé une fois le budget coupé");
+  assert.deepEqual(clock.pending(), [], "aucun minuteur laissé en route");
+  // Un autre appel de la fonction (nouveau budget) repart normalement.
+  assert.deepEqual(await google.provider.withBudget().listCalendars(ACCESS), []);
+  assert.equal(google.requests.length, 2);
+});
+
+test("the budget is shared: the clock alone, without any timer, also stops new requests once it is over (simulated clock)", async () => {
+  const clock = fakeClock();
+  const google = fakeGoogle([json(200, { access_token: ACCESS, scope: "x" })], { budgetMs: 30, clock });
+  const budget = google.provider.withBudget();
+  await budget.refreshAccessToken(REFRESH);
+  clock.advance(30);
+  await assert.rejects(budget.listCalendars(ACCESS), kind("timeout"));
+  assert.equal(google.requests.length, 1);
 });
 
 test("revocation: the token goes in the body of one POST; only a 200 counts as revoked", async () => {
