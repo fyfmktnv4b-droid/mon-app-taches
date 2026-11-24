@@ -6,8 +6,10 @@ import { createClient } from "./vendor/supabase-js.esm.js";
 import { isAuthRetryableFetchError } from "./vendor/supabase-auth-js-2.115.0.js";
 import { authStorageKey, isSdkAuthKey } from "./authLogic.js";
 
-const SUPABASE_URL = "https://ifcrmvuvmirkgdhkkgiv.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_c5F4xEjo1Gdg2tnTz-EUww_VzYzrLfW";
+// Exportées pour agendaApi.js (appel de la fonction « agenda ») : le banc ne
+// réécrit l'adresse qu'ici. La clé est PUBLIQUE (publishable), jamais secrète.
+export const SUPABASE_URL = "https://ifcrmvuvmirkgdhkkgiv.supabase.co";
+export const SUPABASE_ANON_KEY = "sb_publishable_c5F4xEjo1Gdg2tnTz-EUww_VzYzrLfW";
 
 // Deuxième verrou, sous la porte serveur (authGate.js). Quand le SDK n'a pas
 // de jeton d'utilisateur à fournir (jeton expiré, renouvellement en échec

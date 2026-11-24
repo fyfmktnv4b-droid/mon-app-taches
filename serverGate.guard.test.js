@@ -63,6 +63,10 @@ const WHITELIST = {
   "sync.js": {
     getCurrentUserId: "getSession() seulement porte ouverte (testé ci-dessous)",
   },
+  "agendaApi.js": {
+    "<module>": "branchement de l'appel de la fonction « agenda » (vraie session, vrai fetch), utilisés seulement par call(), après la porte (testé ci-dessous)",
+    createAgendaApi: "call() vérifie la porte serveur (isAllowed) avant toute lecture de session et tout fetch (testé ci-dessous)",
+  },
   "service-worker.js": {
     "<module>": "le service worker relaie les requêtes, il n'appelle pas Supabase",
   },
@@ -99,6 +103,18 @@ test("sync.js only reads the SDK session once the gate is open", () => {
   assert.ok(body.indexOf("if (!serverAllowed())") < body.indexOf("getSession("));
 });
 
+test("agendaApi.js only reads the session or calls the function once the gate is open", () => {
+  const { body } = chunks("agendaApi.js").find((c) => c.name === "createAgendaApi");
+  const call = body.indexOf("async function call(");
+  const gate = body.indexOf("if (!isAllowed()", call);
+  const send = body.indexOf("send(action", call);
+  assert.ok(call !== -1 && gate !== -1 && send !== -1, "call(), la porte et l'envoi doivent rester lisibles");
+  assert.ok(gate < send, "la porte est vérifiée avant l'envoi (lecture de session comprise)");
+  assert.doesNotMatch(body.slice(0, call).replace("function send(action", ""), /send\(action/, "aucun envoi hors de call()");
+  const { body: wiring } = chunks("agendaApi.js").find((c) => c.name === "<module>");
+  assert.match(wiring, /isAllowed: serverAllowed,/, "l'appel réel suit la porte serveur d'authGate.js");
+});
+
 test("the whitelist names only functions that still exist", () => {
   for (const [file, names] of Object.entries(WHITELIST)) {
     const existing = new Set(chunks(file).map((c) => c.name));
@@ -111,7 +127,7 @@ test("the Supabase client is imported only by the guarded data files", () => {
     const names = read(f).match(/import \{([^}]*)\} from "\.\/supabaseClient\.js"/)?.[1] ?? "";
     return names.split(",").map((n) => n.trim()).includes("supabase");
   });
-  assert.deepEqual(importers.sort(), ["push.js", "routines.js", "settings.js", "sync.js", "tasks.js"]);
+  assert.deepEqual(importers.sort(), ["agendaApi.js", "push.js", "routines.js", "settings.js", "sync.js", "tasks.js"]);
 });
 
 test("the guard does catch a call that bypasses the gate", () => {
