@@ -28,6 +28,7 @@ const IMPORT = /(?:\bimport|\bexport)\s*(?:[\w*{}\s,$]+?\s*from\s*)?["']([^"']+)
 // Chemins écrits dans le code mais que l'app ne charge pas, avec la raison.
 const NOT_LOADED = {
   "service-worker.js": "le navigateur le télécharge lui-même à chaque vérification de mise à jour, jamais depuis ce cache",
+  "agenda-retour.html": "page de retour de Google : son adresse porte le code, le service worker la laisse au réseau et ne la met JAMAIS en cache",
 };
 
 // Gabarits qui ressemblent à un chemin sans en être un, avec la raison.

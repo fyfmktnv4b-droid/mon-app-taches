@@ -155,3 +155,61 @@ test("fetch : la boîte aux lettres ne répond à aucune requête de l'app et n'
   assert.deepEqual([...mailbox.entries.keys()], [OPEN_REQUEST_KEY]);
   assert.ok(app.entries.has(`${ORIGIN}/autre.js`), "la réponse réseau va dans le cache de l'app");
 });
+
+// --- Adresses avec paramètres et page de retour de Google -------------------------------
+// Le code de Google arrive dans l'adresse (?code=…) : une adresse avec
+// paramètres n'est JAMAIS lue ni écrite dans le cache, la page de retour non
+// plus (même sans paramètres). Le service worker ne s'en mêle pas : c'est le
+// réseau qui répond. Les adresses de l'app (sans paramètres) ne changent pas.
+
+async function cacheWrites(worker, url) {
+  const responded = await worker.fire("fetch", { request: { url, method: "GET" } });
+  if (responded) await responded;
+  await new Promise((done) => setTimeout(done)); // l'écriture du cache n'est pas attendue par fetch
+  return responded;
+}
+
+test("fetch : une adresse avec paramètres n'est ni servie par le cache ni écrite dedans", async () => {
+  const caches = fakeCaches();
+  const app = await caches.open(CACHE_NAME);
+  const trap = `${ORIGIN}/index.html?code=4%2F0abc&state=${"A".repeat(43)}`;
+  await app.put(trap, new Response("copie piégée"));
+  const fetched = [];
+  const worker = loadWorker({ caches, fetchImpl: async (request) => { fetched.push(request.url); return new Response("réseau"); } });
+
+  assert.equal(await cacheWrites(worker, trap), undefined, "le service worker ne répond pas : le navigateur va au réseau");
+  for (const url of [`${ORIGIN}/autre.js?v=2`, `${ORIGIN}/?code=x&state=y`, `${ORIGIN}/index.html?error=access_denied`]) {
+    assert.equal(await cacheWrites(worker, url), undefined, url);
+  }
+  assert.deepEqual([...app.entries.keys()], [trap], "rien de nouveau dans le cache");
+  assert.deepEqual(fetched, [], "et il ne va pas au réseau à la place du navigateur");
+});
+
+test("fetch : la page de retour de Google n'est jamais servie par le cache ni écrite dedans", async () => {
+  const caches = fakeCaches();
+  const app = await caches.open(CACHE_NAME);
+  await app.put(`${ORIGIN}/agenda-retour.html`, new Response("vieille page de retour"));
+  const worker = loadWorker({ caches });
+  for (const url of [`${ORIGIN}/agenda-retour.html`, `${ORIGIN}/sous/agenda-retour.html`, `${ORIGIN}/agenda-retour.html?code=x&state=y`]) {
+    assert.equal(await cacheWrites(worker, url), undefined, url);
+  }
+  assert.deepEqual([...app.entries.keys()], [`${ORIGIN}/agenda-retour.html`], "rien de nouveau dans le cache");
+});
+
+test("fetch : les adresses de l'app sans paramètres restent servies et rangées comme avant (hors-ligne inchangé)", async () => {
+  const caches = fakeCaches();
+  const app = await caches.open(CACHE_NAME);
+  await app.put(`${ORIGIN}/index.html`, new Response("page en cache"));
+  await app.put(`${ORIGIN}/`, new Response("racine en cache"));
+  const worker = loadWorker({ caches, fetchImpl: async () => { throw new TypeError("hors-ligne"); } });
+  assert.equal(await (await worker.fire("fetch", { request: { url: `${ORIGIN}/index.html`, method: "GET" } })).text(), "page en cache");
+  assert.equal(await (await worker.fire("fetch", { request: { url: `${ORIGIN}/`, method: "GET" } })).text(), "racine en cache");
+  const online = loadWorker({ caches });
+  assert.equal(await (await cacheWrites(online, `${ORIGIN}/agendaReturn.js`)).text(), "réseau");
+  assert.ok(app.entries.has(`${ORIGIN}/agendaReturn.js`), "un fichier de l'app sans paramètres va toujours dans le cache");
+});
+
+test("le service worker vise la même page de retour que l'app et le serveur", async () => {
+  const { RETURN_PAGE_PATH } = await import("./agendaLogic.js");
+  assert.ok(source.includes(`const RETURN_PAGE_PATH = ${JSON.stringify(RETURN_PAGE_PATH)};`));
+});

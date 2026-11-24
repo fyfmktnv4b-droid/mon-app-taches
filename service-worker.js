@@ -98,7 +98,16 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// Le code de Google arrive dans l'adresse de la page de retour (?code=…).
+// Une adresse avec paramètres, et la page de retour elle-même, ne sont donc
+// jamais lues ni écrites dans le cache : le service worker les laisse au
+// navigateur, qui va au réseau. Les fichiers de l'app n'ont pas de paramètres :
+// l'ouverture hors-ligne ne change pas.
+const RETURN_PAGE_PATH = "/agenda-retour.html";
+
 self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (url.search !== "" || url.pathname.endsWith(RETURN_PAGE_PATH)) return;
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
