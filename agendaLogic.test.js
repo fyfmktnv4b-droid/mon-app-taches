@@ -494,6 +494,8 @@ test("agendaSettingsView: linked — the number of agendas without names, the ch
   const v = settingsView({ link: ACTIVE });
   assert.equal(v.state, "active");
   assert.equal(v.line, SETTINGS_TEXTS.active);
+  assert.equal(SETTINGS_TEXTS.active, "Lié, en lecture seule : l'app ne modifie jamais ton agenda. Les événements « toute la journée » ne sont pas affichés.",
+    "les « toute la journée » sont écartés en P1 : la personne doit le savoir");
   assert.equal(v.count, "2 agendas choisis");
   assert.deepEqual(v.buttons, { ...NO_BUTTON, calendars: true, unlink: true });
   assert.equal(v.hint, "");
