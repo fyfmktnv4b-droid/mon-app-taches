@@ -5,7 +5,9 @@ import {
   EVENING_HOUR, REFRESH_AFTER_MS, REQUEST_TIMEOUT_MS, GOOGLE_AUTH_ORIGIN,
   dayToShow, dayLabel, dayDateOf, summaryText, copyLabel, eventsOfDay, bannerView, classifyReply, retryAfterSeconds, waitMinutes,
   shouldRead, calendarsCountText, parseReturn, linkMessage, isGoogleAuthUrl, LINK_HINT,
+  RETURN_KEY, RETURN_DESTINATION, RETURN_PAGE_PATH, RETURN_MAX_AGE_MS, returnEntry, readReturnEntry,
 } from "./agendaLogic.js";
+import { AGENDA_RETURN_PATH } from "./scripts/bench/fakeGoogle.js";
 import { GOOGLE_AUTH_ORIGIN as SERVER_GOOGLE_AUTH_ORIGIN, GOOGLE_AUTH_URL as SERVER_GOOGLE_AUTH_URL } from "./supabase/functions/agenda/googleProvider.js";
 import { isPlausibleState } from "./supabase/functions/agenda/agendaServerLogic.js";
 
@@ -362,6 +364,64 @@ test("linkMessage: one message per outcome, in the words of the bench", () => {
   assert.match(linkMessage(undefined), /réessaie/i);
   assert.match(LINK_HINT, /deux cases/i);
   assert.match(LINK_HINT, /^Coche les deux cases/);
+});
+
+// --- Page de retour : ce qui est rangé, et comment l'app le relit ------------------------------
+
+const NOW = Date.parse("2026-11-24T09:00:00.000Z");
+
+test("return page constants: fixed destination, key, page path shared with the bench and the server", () => {
+  assert.equal(RETURN_DESTINATION, "./index.html");
+  assert.equal(RETURN_KEY, "mon-app-taches.agendaReturn");
+  assert.equal(RETURN_PAGE_PATH, AGENDA_RETURN_PATH);
+  const server = readFileSync(new URL("./supabase/functions/agenda/agendaHandler.js", import.meta.url), "utf8");
+  assert.ok(server.includes(`endsWith(${JSON.stringify(RETURN_PAGE_PATH)})`), "le serveur exige la même page de retour");
+  assert.equal(RETURN_MAX_AGE_MS, 10 * 60 * 1000, "même durée que le state côté serveur (migration 0008)");
+});
+
+test("returnEntry: granted keeps code, state and time; denied and failed keep only kind and time", () => {
+  assert.deepEqual(returnEntry(`?code=4%2F0abc&state=${STATE}&scope=x&authuser=0`, NOW), { kind: "granted", code: "4/0abc", state: STATE, at: NOW });
+  assert.deepEqual(returnEntry(`?error=access_denied&state=${STATE}&error_description=texte`, NOW), { kind: "denied", at: NOW });
+  assert.deepEqual(returnEntry(`?error=server_error&state=${STATE}`, NOW), { kind: "failed", at: NOW });
+});
+
+test("returnEntry: an empty, odd, doubled or oversized address keeps nothing", () => {
+  const padded = `?code=abc&state=${STATE}&pad=${"x".repeat(4096)}`;
+  for (const search of ["", "?", "?next=https://example.test/", `?code=abc&state=${STATE}&state=${STATE}`, `?code=abc&state=court`,
+    `?code=${"x".repeat(2049)}&state=${STATE}`, `?code=abc&error=access_denied&state=${STATE}`, padded, null, undefined, 42]) {
+    assert.equal(returnEntry(search, NOW), null, String(search).slice(0, 60));
+  }
+  assert.equal(returnEntry(`?code=abc&state=${STATE}`, Number.NaN), null, "sans heure valable, rien");
+  assert.equal(returnEntry(`?code=abc&state=${STATE}`, "now"), null);
+});
+
+test("readReturnEntry: gives back what the page stored, while it is fresh", () => {
+  const granted = { kind: "granted", code: "4/0abc", state: STATE, at: NOW };
+  assert.deepEqual(readReturnEntry(JSON.stringify(granted), NOW), granted);
+  assert.deepEqual(readReturnEntry(JSON.stringify(granted), NOW + RETURN_MAX_AGE_MS), granted, "10 minutes pile : encore bon");
+  assert.deepEqual(readReturnEntry(JSON.stringify({ kind: "denied", at: NOW }), NOW + 1000), { kind: "denied", at: NOW });
+  assert.deepEqual(readReturnEntry(JSON.stringify({ kind: "failed", at: NOW }), NOW), { kind: "failed", at: NOW });
+  assert.deepEqual(readReturnEntry(JSON.stringify({ ...granted, extra: "ignoré" }), NOW), granted, "rien d'autre ne passe");
+});
+
+test("readReturnEntry: stale, from the future, malformed or foreign entries are refused", () => {
+  const granted = { kind: "granted", code: "4/0abc", state: STATE, at: NOW };
+  const cases = [
+    [JSON.stringify(granted), NOW + RETURN_MAX_AGE_MS + 1, "trop vieille"],
+    [JSON.stringify(granted), NOW - 1, "venue du futur"],
+    [JSON.stringify(granted), Number.NaN, "heure de lecture illisible"],
+    [JSON.stringify({ ...granted, state: "court" }), NOW, "state mal formé"],
+    [JSON.stringify({ ...granted, code: "" }), NOW, "code vide"],
+    [JSON.stringify({ ...granted, code: "x".repeat(2049) }), NOW, "code trop long"],
+    [JSON.stringify({ kind: "granted", at: NOW }), NOW, "accord sans code"],
+    [JSON.stringify({ kind: "invalid", at: NOW }), NOW, "genre inconnu"],
+    [JSON.stringify({ kind: "denied", at: "hier" }), NOW, "heure illisible"],
+    [JSON.stringify([granted]), NOW, "tableau"],
+    ["{pas du json", NOW, "JSON cassé"],
+    [null, NOW, "absente"],
+    [undefined, NOW, "absente"],
+  ];
+  for (const [raw, now, label] of cases) assert.equal(readReturnEntry(raw, now), null, label);
 });
 
 // --- Adresse de Google -------------------------------------------------------------------------

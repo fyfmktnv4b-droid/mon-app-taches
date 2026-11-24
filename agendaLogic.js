@@ -227,6 +227,47 @@ export function parseReturn(search) {
   return { kind: "granted", code, state };
 }
 
+// Page de retour (agenda-retour.html, voir agendaReturn.js). Elle range au plus
+// une entrée dans le stockage de l'onglet, puis part TOUJOURS vers la même
+// adresse : jamais une adresse lue dans les paramètres.
+export const RETURN_PAGE_PATH = "/agenda-retour.html"; // celle qu'exigent le serveur et le banc
+export const RETURN_DESTINATION = "./index.html";
+export const RETURN_KEY = "mon-app-taches.agendaReturn";
+export const RETURN_MAX_AGE_MS = 10 * 60 * 1000; // durée de vie d'un state côté serveur
+const MAX_RETURN_SEARCH = 4096;
+const RETURN_KINDS = ["granted", "denied", "failed"];
+
+// Ce que la page range pour l'adresse `search`, à l'instant `nowMs` (nombre) :
+// accord { kind: "granted", code, state, at } ; refus ou autre retour de Google
+// { kind: "denied" | "failed", at } (ni state, ni texte de Google) ; sinon null.
+export function returnEntry(search, nowMs) {
+  if (typeof search !== "string" || search.length > MAX_RETURN_SEARCH || !Number.isFinite(nowMs)) return null;
+  const parsed = parseReturn(search);
+  if (parsed.kind === "granted") return { kind: "granted", code: parsed.code, state: parsed.state, at: nowMs };
+  if (parsed.kind === "denied" || parsed.kind === "failed") return { kind: parsed.kind, at: nowMs };
+  return null;
+}
+
+// Relit l'entrée rangée (`raw`, le texte du stockage) à l'instant `nowMs` :
+// la même forme que returnEntry, si elle a 10 minutes au plus ; sinon null.
+export function readReturnEntry(raw, nowMs) {
+  if (typeof raw !== "string" || !Number.isFinite(nowMs)) return null;
+  let entry;
+  try {
+    entry = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isObject(entry) || !RETURN_KINDS.includes(entry.kind) || !Number.isFinite(entry.at)) return null;
+  const age = nowMs - entry.at;
+  if (age < 0 || age > RETURN_MAX_AGE_MS) return null;
+  if (entry.kind !== "granted") return { kind: entry.kind, at: entry.at };
+  const { code, state } = entry;
+  const codeOk = typeof code === "string" && code !== "" && code.length <= MAX_CODE_LENGTH;
+  if (!codeOk || typeof state !== "string" || !STATE_FORMAT.test(state)) return null;
+  return { kind: "granted", code, state, at: entry.at };
+}
+
 // Message des Réglages après la liaison. input : { returned: "denied" | "failed" | "invalid" }
 // (retour de Google refusé ou illisible), ou la réponse de « finish » ({ status, body, retryAfter } ou { error }).
 export function linkMessage(input) {
