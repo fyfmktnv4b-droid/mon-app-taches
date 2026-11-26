@@ -254,6 +254,22 @@ async function setClock(page, hhmm) {
   await page.evaluate(`(() => { sessionStorage.setItem(${q(CLOCK_KEY)}, ${q(String(offset))}); globalThis.${CLOCK_KEY} = ${offset}; return true; })()`);
 }
 
+// Horloge de la page AUJOURD'HUI à hh:mm, pour tout un point : même variable que
+// setClock, mais posée au début de chaque nouvelle page (resetBrowser vide
+// sessionStorage). Jamais dans le futur, pour la même raison qu'offsetTo (le jeton
+// de session) : avant hh:mm, l'heure réelle reste. Renvoie de quoi la retirer.
+async function pinClockToday(page, hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  const target = new Date();
+  target.setHours(h, m, 0, 0);
+  const offset = Math.min(0, target.getTime() - Date.now());
+  return page.addInitScript(`globalThis.${CLOCK_KEY} = ${offset};`);
+}
+
+// Points qui attendent les événements du jour : sans horloge réglée, ils
+// échoueraient après 20:00 (l'app montre alors Demain, voir le point 10).
+const TODAY_AT_14H = new Set([6, 7, 9, 11, 14]);
+
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function seedTask(fake, userId, text) {
@@ -354,7 +370,9 @@ export async function run({ page, fake, appOrigin, log }) {
     fake.agenda.reset();
     fake.setMode("online");
     fake.setDelay(0);
+    let removeClock = null;
     try {
+      if (TODAY_AT_14H.has(n)) removeClock = await pinClockToday(page, "14:00");
       await body();
       log(`point ${n} — ${label} : OK`);
     } catch (err) {
@@ -367,6 +385,12 @@ export async function run({ page, fake, appOrigin, log }) {
       fake.setDelay(0);
       await page.setOffline(false).catch(() => {});
       await page.resize(390).catch(() => {});
+      // Horloge remise à zéro : plus posée sur les nouvelles pages, et nulle sur
+      // la page ouverte (comme à la fin du scénario).
+      if (removeClock) {
+        await removeClock().catch(() => {});
+        await setClock(page, null).catch(() => {});
+      }
     }
   }
 
