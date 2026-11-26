@@ -25,8 +25,9 @@ const quietly = async (work) => {
 
 // api : { call(action, params, { userId }) } (agendaApi.js) ; storage : le stockage
 // de l'onglet ; cache : { read, saveLink, clear } (storage.js) ; now : () => ms ;
-// navigate : (url) => départ ; onChange : () => l'écran se redessine.
-export function createAgendaLink({ api, storage, cache, now, navigate, onChange = () => {} }) {
+// navigate : (url) => départ ; onChange : () => l'écran se redessine ;
+// onError : (erreur) => un redessin a planté (par défaut : rien).
+export function createAgendaLink({ api, storage, cache, now, navigate, onChange = () => {}, onError = () => {} }) {
   let pending = null;          // retour accordé, en attente de la session vérifiée
   let finishing = null;        // promesse de « finish » en cours
   let lastFinish = null;       // réponse de « finish », tranchée par le prochain « status »
@@ -38,7 +39,20 @@ export function createAgendaLink({ api, storage, cache, now, navigate, onChange 
   let message = "";
   let generation = 0;          // change à la déconnexion : une réponse tardive est ignorée
 
-  const changed = () => onChange();
+  // Un redessin qui plante n'arrête jamais le travail en cours (« Délier »
+  // irait sinon à moitié, ou resterait bloqué) : l'erreur part vers onError,
+  // et une erreur de onError lui-même s'arrête ici.
+  const changed = () => {
+    try {
+      onChange();
+    } catch (err) {
+      try {
+        onError(err);
+      } catch (_err) {
+        // Rien de plus à faire : le travail continue.
+      }
+    }
+  };
 
   // Un retour resté trop longtemps sans session : abandonné, « expiré ».
   function dropStale() {

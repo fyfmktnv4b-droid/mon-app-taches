@@ -66,6 +66,14 @@ test("the banner is redrawn in place on each change, only while it is in the pag
   assert.match(block(), /if \(host\.isConnected\) draw\(/);
 });
 
+// agendaReads.js n'écrit jamais dans la console : un dessin du bandeau qui
+// plante lui est signalé par onError, et c'est ici qu'il part vers la console.
+test("the banner controller reports a failing drawing to the console, from here only", () => {
+  const source = block();
+  const wiring = source.slice(source.indexOf("createAgendaReads({"), source.indexOf("});", source.indexOf("createAgendaReads({")));
+  assert.match(wiring, /\n  onChange: \(\) => redraw\(\),\n  onError: \(err\) => console\.error\(err\),\n$/);
+});
+
 // --- Branchement dans app.js ----------------------------------------------------------------
 
 test("app.js imports the banner and keeps ONE #agenda-block element from one render to the next", () => {

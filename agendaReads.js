@@ -30,8 +30,9 @@ async function quietly(work) {
 // api : { call(action, params, { userId }) } (agendaApi.js) ;
 // cache : { read, saveRead, saveLink, clear } (storage.js) ;
 // now : () => Date ; timeZone : () => fuseau ; isOnline : () => booléen ;
-// onChange : () => le bandeau se redessine.
-export function createAgendaReads({ api, cache, now, timeZone, isOnline, onChange = () => {} }) {
+// onChange : () => le bandeau se redessine ; onError : (erreur) => un dessin a
+// planté (par défaut : rien).
+export function createAgendaReads({ api, cache, now, timeZone, isOnline, onChange = () => {}, onError = () => {} }) {
   let owner = null;        // compte dont la copie a été lue
   let link = "none";       // "none" | "active" | "reconnect"
   let meta = { calendarList: null, selectedCount: null };
@@ -47,7 +48,20 @@ export function createAgendaReads({ api, cache, now, timeZone, isOnline, onChang
   let baseDate = "";       // date locale au moment du choix du jour
   let expanded = false;
 
-  const changed = () => onChange();
+  // Un dessin qui plante n'arrête jamais une lecture : arrive() et refresh()
+  // ne rejettent pas pour lui. L'erreur part vers onError, et une erreur de
+  // onError lui-même s'arrête ici.
+  const changed = () => {
+    try {
+      onChange();
+    } catch (err) {
+      try {
+        onError(err);
+      } catch (_err) {
+        // Rien de plus à faire : la lecture continue.
+      }
+    }
+  };
 
   function chooseDayNow() {
     const instant = now();
@@ -102,7 +116,8 @@ export function createAgendaReads({ api, cache, now, timeZone, isOnline, onChang
 
   // Après le dessin. trigger : "enter" (entrée dans l'app) | "arrive" (arrivée
   // sur « Aujourd'hui ») | "foreground" (retour au premier plan). La promesse
-  // suit la lecture (pour les tests) : l'app ne l'attend jamais. Ne rejette jamais.
+  // suit la lecture (pour les tests) : l'app ne l'attend jamais. Ne rejette
+  // jamais : réseau, copie locale et dessin en échec sont tous rattrapés.
   async function refresh(userId, trigger) {
     const round = generation;
     await loading;

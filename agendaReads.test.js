@@ -608,6 +608,75 @@ test("onChange is called when the banner has something new to show", async () =>
   assert.equal(changes(), beforeToggle + 3);
 });
 
+// --- Un dessin qui plante ------------------------------------------------------------------------------------
+// Le dessin du bandeau peut planter. arrive() et refresh() ne rejettent quand
+// même jamais (app.js ne les attend pas, ou les attend avec les tâches), et
+// l'erreur part vers onError (agendaReads.js n'écrit jamais dans la console :
+// c'est l'écran, agendaBlock.js, qui l'y écrit).
+
+function brokenDrawing({ onError } = {}) {
+  const api = fakeApi();
+  const cache = fakeCache({ [USER]: ROW });
+  const state = { online: true, failing: false };
+  const errors = [];
+  const options = {
+    api, cache,
+    now: () => new Date(T0),
+    timeZone: () => ZONE,
+    isOnline: () => state.online,
+    onChange: () => { if (state.failing) throw new Error("dessin en échec"); },
+  };
+  if (onError !== "none") options.onError = onError ?? ((err) => errors.push(err));
+  return { reads: createAgendaReads(options), api, state, errors };
+}
+
+test("a drawing that fails: refresh never rejects, online (reply applied) or offline (offline note)", async () => {
+  const online = brokenDrawing();
+  await online.reads.arrive(USER);
+  online.state.failing = true;
+  await online.reads.refresh(USER, "enter"); // ne rejette pas
+  assert.equal(online.api.calls.length, 1);
+  assert.deepEqual(titles(online.reads.view()).sort(), ["Banque", "Café", "Dentiste"], "la réponse est appliquée");
+  assert.ok(online.errors.length >= 1 && online.errors.every((err) => err.message === "dessin en échec"), "l'erreur part vers onError");
+
+  const offline = brokenDrawing();
+  await offline.reads.arrive(USER);
+  offline.state.failing = true;
+  offline.state.online = false;
+  await offline.reads.refresh(USER, "enter"); // ne rejette pas
+  assert.equal(offline.api.calls.length, 0);
+  assert.ok(offline.errors.length >= 1);
+});
+
+test("a drawing that fails: arrive never rejects, the copy is still read, and the next read is not blocked", async () => {
+  const t = brokenDrawing();
+  t.state.failing = true;
+  await t.reads.arrive(USER); // ne rejette pas
+  assert.equal(t.reads.view().visible, true, "la copie est lue");
+  await t.reads.refresh(USER, "enter"); // ne rejette pas
+  assert.equal(t.api.calls.length, 1, "la lecture part quand même");
+  assert.ok(t.errors.length >= 2);
+});
+
+test("onError that fails itself, or left out (default: nothing): arrive and refresh never reject, and nothing reaches the console", async () => {
+  const seen = [];
+  const names = ["log", "info", "warn", "error", "debug", "trace"];
+  const original = Object.fromEntries(names.map((n) => [n, console[n]]));
+  for (const n of names) console[n] = (...args) => { seen.push(args); };
+  try {
+    for (const onError of [() => { throw new Error("onError en échec"); }, "none"]) {
+      const t = brokenDrawing({ onError });
+      t.state.failing = true;
+      await t.reads.arrive(USER); // ne rejette pas
+      await t.reads.refresh(USER, "enter"); // ne rejette pas
+      assert.equal(t.api.calls.length, 1, typeof onError === "function" ? "onError qui plante" : "sans onError");
+    }
+  } finally {
+    for (const n of names) console[n] = original[n];
+  }
+  assert.deepEqual(seen, []);
+});
+
 // --- Structure -------------------------------------------------------------------------------------------------
 
 const SOURCE = readFileSync(new URL("./agendaReads.js", import.meta.url), "utf8");

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fakeIndexedDB } from "./fakeIndexedDB.js";
 import { createAgendaLink } from "./agendaLink.js";
+import { createAgendaReads } from "./agendaReads.js";
 import { RETURN_KEY, RETURN_MAX_AGE_MS, SETTINGS_TEXTS } from "./agendaLogic.js";
 
 // Liaison Google Agenda côté app (agendaLink.js) : départ, retour, « finish »
@@ -549,6 +550,89 @@ test("a double tap on « Oui, délier » gives one unlink", async () => {
   assert.equal(link.snapshot().busy, "unlinking");
   api.held[0].resolve(ok({ linked: false, revoked: true }));
   await Promise.all([a, b]);
+});
+
+// Le redessin des Réglages peut planter. « Délier » va quand même jusqu'au bout,
+// et l'erreur part vers onError (agendaLink.js n'écrit jamais dans la console :
+// c'est l'écran, agendaSettings.js, qui l'y écrit).
+function brokenRedraw({ onError, unlinkAnswer = ok({ linked: false, revoked: true }) } = {}) {
+  const redraw = { failing: false, failAfterAnswer: false };
+  const cache = fakeCache({ [USER]: { status: "active", calendarList: true, selectedCount: 1, fetchedAt: null, days: null } });
+  const api = fakeApi({
+    status: STATUS_ACTIVE,
+    unlink: () => { if (redraw.failAfterAnswer) redraw.failing = true; return unlinkAnswer; },
+  });
+  const errors = [];
+  const options = {
+    api, storage: fakeStorage(), cache, now: () => T0, navigate: () => {},
+    onChange: () => { if (redraw.failing) throw new Error("redessin en échec"); },
+  };
+  if (onError !== "none") options.onError = onError ?? ((err) => errors.push(err));
+  return { link: createAgendaLink(options), api, cache, errors, redraw };
+}
+
+test("« Délier », the redraw failing BEFORE the sending: the unlink is still sent, and nothing stays « unlinking »", async () => {
+  const t = brokenRedraw();
+  await t.link.openSettings(USER).status;
+  t.redraw.failing = true;
+  await t.link.unlink(USER); // ne rejette pas
+  assert.equal(t.api.of("unlink").length, 1, "l'envoi a lieu");
+  assert.equal(t.link.snapshot().busy, null, "pas bloqué sur « en train de délier »");
+  assert.equal(t.link.snapshot().link?.linked, false);
+  assert.equal(t.cache.cleared(), 1);
+  assert.ok(t.errors.length >= 1 && t.errors.every((err) => err.message === "redessin en échec"), "l'erreur part vers onError");
+});
+
+test("« Délier », the redraw failing AFTER the server's answer: the Settings chain calls onUnlinked, and the banner is emptied", async () => {
+  // Le bandeau, avec sa copie montrée (vrai contrôleur, fausse copie locale).
+  const reads = createAgendaReads({
+    api: { call: async () => ({ error: "offline" }) },
+    cache: {
+      read: async () => ({ status: "active", calendarList: true, selectedCount: 1, fetchedAt: "2026-11-24T07:12:00.000Z", days: { "2026-11-24": [{ id: "e1", calendarId: "principal", start: "09:00", end: "09:30", title: "Café" }], "2026-11-25": [] } }),
+      saveRead: async () => {}, saveLink: async () => {}, clear: async () => {},
+    },
+    now: () => new Date(T0), timeZone: () => "Europe/Paris", isOnline: () => true,
+  });
+  await reads.arrive(USER);
+  assert.equal(reads.view().visible, true, "bandeau montré avant « Délier »");
+
+  const t = brokenRedraw();
+  await t.link.openSettings(USER).status;
+  t.redraw.failAfterAnswer = true;
+  let onUnlinkedCalls = 0;
+  const onUnlinked = () => { onUnlinkedCalls += 1; reads.reset(); };
+  // La ligne exacte de agendaSettings.js (bouton « Oui, délier »).
+  await t.link.unlink(USER).then(() => { if (t.link.snapshot().link?.linked === false) onUnlinked(); });
+  assert.equal(t.api.of("unlink").length, 1);
+  assert.ok(t.errors.length >= 1, "le redessin a bien planté après la réponse");
+  assert.equal(onUnlinkedCalls, 1, "onUnlinked appelé");
+  assert.equal(reads.view().visible, false, "bandeau vidé");
+  assert.equal(t.link.snapshot().busy, null);
+});
+
+test("onError that fails itself, or left out (default: nothing): « Délier » still ends, before or after the answer, and nothing reaches the console", async () => {
+  const seen = [];
+  const names = ["log", "info", "warn", "error", "debug", "trace"];
+  const original = Object.fromEntries(names.map((n) => [n, console[n]]));
+  for (const n of names) console[n] = (...args) => { seen.push(args); };
+  try {
+    for (const onError of [() => { throw new Error("onError en échec"); }, "none"]) {
+      for (const when of ["before", "after"]) {
+        const t = brokenRedraw({ onError });
+        await t.link.openSettings(USER).status;
+        if (when === "before") t.redraw.failing = true;
+        else t.redraw.failAfterAnswer = true;
+        await t.link.unlink(USER); // ne rejette pas
+        const label = `${typeof onError === "function" ? "onError qui plante" : "sans onError"}, ${when}`;
+        assert.equal(t.api.of("unlink").length, 1, label);
+        assert.equal(t.link.snapshot().busy, null, label);
+        assert.equal(t.link.snapshot().link?.linked, false, label);
+      }
+    }
+  } finally {
+    for (const n of names) console[n] = original[n];
+  }
+  assert.deepEqual(seen, []);
 });
 
 // --- Choix des agendas --------------------------------------------------------------------------------

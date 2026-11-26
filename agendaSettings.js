@@ -26,6 +26,7 @@ export const agendaLink = createAgendaLink({
   now: () => Date.now(),
   navigate: (url) => globalThis.location.assign(url),
   onChange: () => redraw(),
+  onError: (err) => console.error(err),
 });
 
 function el(tag, { id, className, text, attrs } = {}) {

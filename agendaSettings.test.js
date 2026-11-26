@@ -57,6 +57,14 @@ test("« Oui, délier »: a rejected unlink or onUnlinked is caught, never left 
   assert.match(source, /agendaLink\.unlink\(userId\)\.then\(\(\) => \{ if \(agendaLink\.snapshot\(\)\.link\?\.linked === false\) onUnlinked\(\); \}\)\.catch\(\(err\) => console\.error\(err\)\);/);
 });
 
+// agendaLink.js n'écrit jamais dans la console : un redessin des Réglages qui
+// plante lui est signalé par onError, et c'est ici qu'il part vers la console.
+test("the link controller reports a failing Settings redraw to the console, from here only", () => {
+  const source = code("agendaSettings.js");
+  const wiring = source.slice(source.indexOf("createAgendaLink({"), source.indexOf("});", source.indexOf("createAgendaLink({")));
+  assert.match(wiring, /\n  onChange: \(\) => redraw\(\),\n  onError: \(err\) => console\.error\(err\),\n$/);
+});
+
 // --- Branchement dans app.js ----------------------------------------------------------------
 
 const app = () => code("app.js");

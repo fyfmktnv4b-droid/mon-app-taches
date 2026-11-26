@@ -24,6 +24,7 @@ export const agendaReads = createAgendaReads({
   timeZone: deviceTimeZone,
   isOnline: online,
   onChange: () => redraw(),
+  onError: (err) => console.error(err),
 });
 
 function el(tag, { className, text, attrs } = {}) {
