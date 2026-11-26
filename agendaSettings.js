@@ -38,8 +38,9 @@ function el(tag, { id, className, text, attrs } = {}) {
 }
 
 // Ajoute le bloc à la fin de `container` (l'écran Réglages, déjà dessiné) et le
-// tient à jour. userId : le compte de l'appareil ; isOnline : la session est vérifiée.
-export function mountAgendaSettings(container, { userId, isOnline }) {
+// tient à jour. userId : le compte de l'appareil ; isOnline : la session est vérifiée ;
+// onUnlinked : « Délier » a réussi (le bandeau oublie une lecture en route).
+export function mountAgendaSettings(container, { userId, isOnline, onUnlinked = () => {} }) {
   const section = el("section", { id: "agenda-settings" });
   const top = el("div");
   const status = el("p", { id: "agenda-status", className: "field-status", attrs: { role: "status" } });
@@ -70,7 +71,10 @@ export function mountAgendaSettings(container, { userId, isOnline }) {
     if (view.buttons.unlink) button("agenda-unlink", SETTINGS_TEXTS.unlinkButton, () => { confirming = true; draw(); }, { ...off, secondary: true });
     if (view.confirm) {
       top.append(el("p", { text: view.confirm.question }));
-      button("agenda-unlink-confirm", view.confirm.yes, () => { confirming = false; agendaLink.unlink(userId); }, off);
+      button("agenda-unlink-confirm", view.confirm.yes, () => {
+        confirming = false;
+        agendaLink.unlink(userId).then(() => { if (agendaLink.snapshot().link?.linked === false) onUnlinked(); }).catch((err) => console.error(err));
+      }, off);
       button("agenda-unlink-cancel", view.confirm.no, () => { confirming = false; draw(); }, { ...off, secondary: true });
     }
     status.textContent = agendaLink.snapshot().message;

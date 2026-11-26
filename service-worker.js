@@ -69,6 +69,8 @@ const ASSETS = [
   "./agendaApi.js",
   "./agendaLink.js",
   "./agendaSettings.js",
+  "./agendaReads.js",
+  "./agendaBlock.js",
   "./fonts/plus-jakarta-sans-latin-400-normal.woff2",
   "./fonts/plus-jakarta-sans-latin-ext-400-normal.woff2",
   "./fonts/plus-jakarta-sans-latin-500-normal.woff2",

@@ -44,6 +44,19 @@ test("the list of agendas is kept from one draw to the next (a saved box never r
   }
 });
 
+test("« Oui, délier »: onUnlinked is called after the unlink, and only if the link is really gone", () => {
+  const source = code("agendaSettings.js");
+  assert.match(source, /export function mountAgendaSettings\(container, \{ userId, isOnline, onUnlinked = \(\) => \{\} \}\)/);
+  assert.match(source, /agendaLink\.unlink\(userId\)\.then\(\(\) => \{ if \(agendaLink\.snapshot\(\)\.link\?\.linked === false\) onUnlinked\(\); \}\)/);
+});
+
+// unlink() peut rejeter (le redessin, appelé par changed(), n'est pas protégé),
+// et onUnlinked() aussi : jamais de promesse rejetée sans gestion.
+test("« Oui, délier »: a rejected unlink or onUnlinked is caught, never left unhandled", () => {
+  const source = code("agendaSettings.js");
+  assert.match(source, /agendaLink\.unlink\(userId\)\.then\(\(\) => \{ if \(agendaLink\.snapshot\(\)\.link\?\.linked === false\) onUnlinked\(\); \}\)\.catch\(\(err\) => console\.error\(err\)\);/);
+});
+
 // --- Branchement dans app.js ----------------------------------------------------------------
 
 const app = () => code("app.js");

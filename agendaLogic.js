@@ -144,6 +144,10 @@ export function bannerView({ link, reply = null, copy = null, day, localDate, ti
   return { visible: true, summary, copy: copyText, note, reconnect, events };
 }
 
+// Jour déplié, connu et sans événement : jamais « rien de prévu », puisque les
+// événements « toute la journée » ne sont pas affichés (texte validé, Q4).
+export const EMPTY_DAY_TEXT = "Aucun événement avec une heure ce jour-là.";
+
 function missingNote(reply) {
   switch (reply?.kind) {
     case "rate_limited": return `Agenda déjà lu à l'instant, nouvel essai dans ${waitMinutes(reply.seconds)} min.`;

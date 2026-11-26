@@ -44,7 +44,7 @@ test("« Chargement… » seulement pour un changement d'écran, jamais pour un 
 });
 
 test("les gardes de la v43 restent : chaque vue vérifie qu'elle est toujours demandée", () => {
-  assert.match(fn("renderMainView"), /await Promise\.all\(\[loadTasks\(\), readRoutineBlock\(\)\]\);\s*if \(currentView !== "main"\) return;/);
+  assert.match(fn("renderMainView"), /await Promise\.all\(\[loadTasks\(\), readRoutineBlock\(\), agendaCopy\]\);\s*if \(currentView !== "main"\) return;/);
   assert.match(fn("renderHistoryView"), /const allTasks = await loadTasks\(\);\s*if \(currentView !== "history"\) return;/);
   assert.equal(fn("renderSettingsView").match(/if \(currentView !== "settings"\) return;/g).length, 2);
   assert.match(app, /if \(currentView !== "routine"\) return;/);

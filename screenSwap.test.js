@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { showAfterLoading, settlesWithin, createMenuSwap, LOADING_DELAY_MS, FLUSH_WAIT_MS, AGENDA_STATUS_WAIT_MS } from "./screenSwap.js";
+import { showAfterLoading, settlesWithin, createMenuSwap, LOADING_DELAY_MS, FLUSH_WAIT_MS, AGENDA_STATUS_WAIT_MS, AGENDA_COPY_WAIT_MS } from "./screenSwap.js";
 
 // Minuteurs factices : le temps n'avance que quand le test le dit.
 function fakeTimers() {
@@ -53,6 +53,19 @@ test("Réglages : la réponse « status » de l'agenda est attendue 300 ms au pl
   assert.equal(result, null, "encore en attente à 299 ms");
   await timers.advance(1);
   assert.equal(result, false, "à 300 ms : on dessine sans la réponse");
+});
+
+test("Aujourd'hui : la copie locale de l'agenda est attendue 300 ms au plus (Q2), puis l'écran se dessine sans elle", async () => {
+  assert.equal(AGENDA_COPY_WAIT_MS, 300);
+  const timers = fakeTimers();
+  const never = new Promise(() => {});
+  const waited = settlesWithin(never, AGENDA_COPY_WAIT_MS, timers);
+  let result = null;
+  waited.then((v) => { result = v; });
+  await timers.advance(AGENDA_COPY_WAIT_MS - 1);
+  assert.equal(result, null, "encore en attente à 299 ms");
+  await timers.advance(1);
+  assert.equal(result, false, "à 300 ms : on dessine sans la copie");
 });
 
 test("lecture rapide : jamais de « Chargement… », l'écran arrive en un coup", async () => {

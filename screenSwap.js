@@ -13,6 +13,9 @@ export const FLUSH_WAIT_MS = 2000;
 // délai, une fois les réglages lus ; ensuite le bloc se dessine (copie locale,
 // ligne neutre ou « Liaison… en cours ») et se met à jour sur place.
 export const AGENDA_STATUS_WAIT_MS = 300;
+// « Aujourd'hui » : la copie locale de l'agenda (sans réseau) est attendue au
+// plus ce délai, avec les tâches ; au-delà, le bandeau apparaît sur place.
+export const AGENDA_COPY_WAIT_MS = 300;
 
 // Vrai si la promesse s'est terminée (réussie ou non) avant le délai ; sinon
 // elle continue en arrière-plan, on cesse simplement de l'attendre. Rien n'est

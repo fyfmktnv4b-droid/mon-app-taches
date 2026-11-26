@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   EVENING_HOUR, REFRESH_AFTER_MS, REQUEST_TIMEOUT_MS, GOOGLE_AUTH_ORIGIN,
-  dayToShow, dayLabel, dayDateOf, summaryText, copyLabel, eventsOfDay, bannerView, classifyReply, retryAfterSeconds, waitMinutes,
+  dayToShow, dayLabel, dayDateOf, summaryText, copyLabel, eventsOfDay, bannerView, EMPTY_DAY_TEXT, classifyReply, retryAfterSeconds, waitMinutes,
   shouldRead, calendarsCountText, parseReturn, linkMessage, isGoogleAuthUrl, LINK_HINT,
   RETURN_KEY, RETURN_DESTINATION, RETURN_PAGE_PATH, RETURN_MAX_AGE_MS, returnEntry, readReturnEntry,
   SETTINGS_TEXTS, readStatus, linkFromCache, agendaSettingsView, startResult, messageAfterFinish, isReturnFresh,
@@ -188,6 +188,11 @@ test("bannerView: no copy — a neutral note that says what is going on", () => 
   assert.equal(remember(view({ ...none, reply: { kind: "other" } })).note, "Agenda momentanément indisponible.");
   assert.equal(remember(view({ ...none, reply: { kind: "offline" } })).note, "Pas de réseau : l'agenda n'est pas disponible pour l'instant.");
   assert.equal(remember(view({ ...none, reply: { kind: "rate_limited", seconds: 37 } })).note, "Agenda déjà lu à l'instant, nouvel essai dans 1 min.");
+});
+
+test("unfolded day known and empty: the approved text, which never claims the day is free (all-day events are hidden)", () => {
+  assert.equal(EMPTY_DAY_TEXT, "Aucun événement avec une heure ce jour-là.");
+  assert.doesNotMatch(EMPTY_DAY_TEXT, /rien de prévu|libre/i);
 });
 
 test("bannerView: « nouvel essai dans N min » rounds up, 1 at least", () => {

@@ -27,7 +27,8 @@ import { openBilanScreen } from "./bilanScreen.js";
 import { closeFooterHtml } from "./closeFooter.js";
 import { takeOpenRequest } from "./openRequest.js";
 import { agendaLink, mountAgendaSettings } from "./agendaSettings.js";
-import { settlesWithin, showAfterLoading, createMenuSwap, FLUSH_WAIT_MS, AGENDA_STATUS_WAIT_MS } from "./screenSwap.js";
+import { agendaReads, mountAgendaBlock } from "./agendaBlock.js";
+import { settlesWithin, showAfterLoading, createMenuSwap, FLUSH_WAIT_MS, AGENDA_STATUS_WAIT_MS, AGENDA_COPY_WAIT_MS } from "./screenSwap.js";
 import { MORNING_KEYS, MORNING_LABELS, SKIP_KEY, isChecked, isMorningDone, shouldShowRoutine } from "./routineLogic.js";
 
 if ("serviceWorker" in navigator) {
@@ -108,6 +109,11 @@ let unsortedOpen = false; // bandeau « À trier » déplié ?
 // temps que la routine soit relue, et le contenu « sauterait » vers le haut.
 const routineHost = document.createElement("div");
 routineHost.id = "routine-block";
+// Bandeau « Aujourd'hui dans l'agenda » : gardé de même, mis à jour sur place.
+const agendaHost = document.createElement("section");
+agendaHost.id = "agenda-block";
+agendaHost.hidden = true;
+let agendaTrigger = "enter"; // la première arrivée après l'accueil est une entrée dans l'app
 const openRows = new Set();
 // Cases cochées mais pas encore validées (Important / Autres) : brouillon local,
 // jamais enregistré. « Validé ? » est la seule chose qui écrit done=true.
@@ -164,6 +170,7 @@ function showWelcome() {
   showOnly(null);
   authInfo.textContent = "";
   repriseOffered = false;
+  agendaTrigger = "enter";
   // Retour de Google : les Réglages, sans l'accueil, avant un Bilan demandé.
   if (agendaLink.takeSettingsRequest()) {
     bilanRequested = false;
@@ -244,6 +251,9 @@ function forgetShownData() {
   mainView.innerHTML = "";
   delete mainView.dataset.view;
   routineHost.innerHTML = "";
+  agendaHost.replaceChildren();
+  agendaHost.hidden = true;
+  agendaReads.reset();
   bilanSection.innerHTML = "";
   repriseSection.innerHTML = "";
   shownTasks = new Map();
@@ -680,10 +690,13 @@ function closeToToday() {
   return enterApp();
 }
 
-async function renderMainView() {
+async function renderMainView({ arriving = false } = {}) {
   // La routine du matin est lue en même temps que les tâches et dessinée avec
-  // elles : jamais d'« Aujourd'hui » sans sa routine, puis un saut.
-  const [allTasks, routineData] = await Promise.all([loadTasks(), readRoutineBlock()]);
+  // elles : jamais d'« Aujourd'hui » sans sa routine, puis un saut. À chaque
+  // arrivée, la copie locale de l'agenda aussi (sans réseau, 300 ms au plus).
+  const agendaUser = agendaAccount();
+  const agendaCopy = arriving && agendaUser ? settlesWithin(agendaReads.arrive(agendaUser), AGENDA_COPY_WAIT_MS) : null;
+  const [allTasks, routineData] = await Promise.all([loadTasks(), readRoutineBlock(), agendaCopy]);
   if (currentView !== "main") return; // un autre écran a été demandé entre-temps (voir render)
   shownTasks = new Map(allTasks.map((t) => [t.id, t]));
   const today = todayDateString();
@@ -718,6 +731,7 @@ async function renderMainView() {
   mainView.dataset.view = "main";
   mainView.innerHTML = `
     <div id="routine-slot"></div>
+    <div id="agenda-slot"></div>
 
     ${waiting.length ? `
       <button type="button" class="reprise-banner">
@@ -789,6 +803,13 @@ async function renderMainView() {
   mainView.querySelector(".reprise-banner")?.addEventListener("click", () => showReprise(waiting));
   mainView.querySelector("#routine-slot").replaceWith(routineHost);
   mountRoutineBlock(routineHost, routineData);
+  mainView.querySelector("#agenda-slot").replaceWith(agendaHost);
+  mountAgendaBlock(agendaHost, { userId: agendaUser });
+  // La lecture de l'agenda part APRÈS le dessin, et l'écran ne l'attend jamais.
+  if (arriving && agendaUser) {
+    agendaReads.refresh(agendaUser, agendaTrigger);
+    agendaTrigger = "arrive";
+  }
 
   const unsortedList = mainView.querySelector(".unsorted-list");
   if (unsortedList) {
@@ -840,7 +861,7 @@ async function renderSettingsView() {
     mainView.innerHTML = `
       <p class="empty">Réglages indisponibles hors-ligne — reconnecte-toi au réseau.</p>
     `;
-    if (agendaUser) mountAgendaSettings(mainView, { userId: agendaUser, isOnline: agendaOnline });
+    if (agendaUser) mountAgendaSettings(mainView, { userId: agendaUser, isOnline: agendaOnline, onUnlinked: () => agendaReads.reset() });
     return;
   }
   // The flag is account-wide; the subscription is per-device. Only claim
@@ -872,7 +893,7 @@ async function renderSettingsView() {
     </form>
     <button id="toggle-notifications">${notificationsOn ? "Désactiver" : "Activer"} les notifications</button>
   `;
-  if (agendaUser) mountAgendaSettings(mainView, { userId: agendaUser, isOnline: agendaOnline });
+  if (agendaUser) mountAgendaSettings(mainView, { userId: agendaUser, isOnline: agendaOnline, onUnlinked: () => agendaReads.reset() });
 
   const weeklyReview = document.getElementById("weekly-review-enabled");
   const weeklyTime = document.getElementById("weekly-review-time");
@@ -993,7 +1014,7 @@ async function render({ loading = false, before = null } = {}) {
   try {
     await swapScreen(async () => {
       if (before) await before();
-      if (view === "main") await renderMainView();
+      if (view === "main") await renderMainView({ arriving: loading });
       else if (view === "history") await renderHistoryView();
       else await renderSettingsView();
     }, { view, section: appSection, loading });
@@ -1158,6 +1179,7 @@ document.addEventListener("visibilitychange", async () => {
   // Bilan resté ouvert : nouveau jour, dimanche 20:00, données d'un autre appareil.
   // Simple rafraîchissement : il reste affiché jusqu'au nouveau dessin.
   else if (!bilanSection.hidden) showBilan({ loading: false });
+  if (!appSection.hidden && currentView === "main" && agendaAccount()) agendaReads.refresh(agendaAccount(), "foreground");
 });
 
 // Notification touchée alors que l'app est déjà à l'écran : aucun retour au

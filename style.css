@@ -286,6 +286,19 @@ header h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02e
 #agenda-settings > div:first-child { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #agenda-settings > div:first-child > :not(button) { flex-basis: 100%; margin: 0; }
 #agenda-calendars { display: flex; flex-direction: column; gap: 8px; }
+/* Bandeau « Aujourd'hui dans l'agenda » (agendaBlock.js). */
+#agenda-block { background: var(--card); border: 1px solid var(--border-warm); border-radius: 24px; color: var(--ink); }
+.agenda-toggle, .agenda-toggle:hover { width: 100%; min-height: 64px; padding: 8px 18px 8px 22px; display: flex; align-items: center; gap: 8px; background: transparent; color: var(--ink); border-radius: 24px; font-size: 17px; font-weight: 700; text-align: left; }
+.agenda-summary { flex: 1 1 auto; min-width: 0; }
+.agenda-copy { display: block; min-height: 1.3em; color: var(--ink-muted); font-size: 13px; font-weight: 500; }
+.agenda-note { margin: 0; padding: 0 22px 12px; color: var(--ink-muted); font-size: 13px; }
+.agenda-days { display: flex; gap: 8px; padding: 0 14px; }
+.agenda-day, .agenda-reconnect, .agenda-day:hover, .agenda-reconnect:hover { min-height: 44px; min-width: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border-warm); background: var(--cream); color: var(--ink); }
+.agenda-day[aria-pressed="true"], .agenda-day[aria-pressed="true"]:hover { background: var(--sage-soft); border-color: var(--sage-soft-border); }
+.agenda-list { height: 176px; overflow-y: auto; margin: 8px 14px 12px; }
+.agenda-event { display: flex; gap: 12px; min-height: 44px; align-items: center; }
+.agenda-event-time { flex: none; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.agenda-event-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Lignes de tâche */
 .task-row { padding: 4px 0; }
