@@ -8,6 +8,31 @@ node scripts/bench/bench.js
 
 Pour un seul scénario : `BENCH_ONLY=<nom>` (partie du nom de fichier), par exemple `BENCH_ONLY=enUnCoup node scripts/bench/bench.js`.
 
+Le banc complet dure quelques minutes. Il se termine par le journal (entrées « ILLICITES », requêtes non gérées) ; chaque scénario finit par `→ OK` ou `→ ÉCHEC`. Les lignes « Failed to register a ServiceWorker » sont attendues : la copie n'a pas de service worker (voir plus bas).
+
+## Règle : on ne modifie pas le banc pour le faire passer au vert
+
+Quand un point du banc échoue, on cherche d'abord pourquoi. Si le banc semble attendre une chose fausse, on s'arrête et on demande : **aucune modification du banc pour le remettre au vert sans accord**, même pour « le rendre plus juste ». Aucun seuil ni aucune vérification n'est assoupli sans accord.
+
+## Scénarios
+
+Joués dans l'ordre alphabétique des fichiers de `scenarios/` :
+
+| Fichier | Ce qu'il vérifie |
+|---|---|
+| `agenda.js` | Agenda Google (publication 1) : liaison, bandeau en lecture seule, copie locale (15 points, voir plus bas) |
+| `baseLocale.js` | base locale : mise à niveau 2 → 3 dans le vrai IndexedDB de Chrome |
+| `bilan.js` | « Bilan de la semaine » (en ligne, puis serveur coupé) |
+| `enUnCoup.js` | chaque écran apparaît complet, sans état intermédiaire |
+| `fermer.js` | « Fermer » sur chaque écran du menu (toujours vers « Aujourd'hui ») |
+| `hier.js` | carte « Hier » (rien coché hier, aucune tâche à reprendre) |
+| `menu.js` | l'écran touché depuis le menu arrive menu compris, en un coup |
+| `recuperer.js` | « Récupérer » d'une tâche d'une semaine passée |
+| `reglagesBilan.js` | « Bilan du dimanche » (interrupteur et heure des Réglages, ouverture au toucher) |
+| `retourAgenda.js` | page de retour de Google : adresse nettoyée, destination fixe, rien qui fuit |
+| `routineBoutons.js` | boutons « Validé ? » de la routine du matin (alignement, écarts, 1 à 4 habitudes) |
+| `smoke.js` | fumée (démarrage, accueil, création d'une tâche) |
+
 ## Ce que prouve le contrôle d'isolation
 
 À chaque lancement, avant tout scénario (sinon le banc s'arrête) :
@@ -67,26 +92,29 @@ Avec `BENCH_CAPTURE_DIR=<dossier>` (et `BENCH_CAPTURE_LABEL=avant` ou `apres`), 
 
 `scenarios/menu.js` (v45) vérifie, image par image, le **menu** : un écran touché depuis le menu (Historique, Réglages, Bilan, Ma routine, et Réglages vers Bilan) apparaît menu compris, en un coup. Le menu reste ouvert jusqu'à ce que l'écran d'arrivée soit prêt, puis menu fermé et écran d'arrivée sont dans la même image ; jamais l'écran de départ sans son menu (`checkMenuTransition` dans `frames.js`, testée sans Chrome). Réseau à 0, 150 et 1000 ms (« Chargement… » vers 300 ms, menu compris). Il vérifie aussi l'entrée de l'écran où l'on est déjà, les gestes ignorés pendant l'attente (voile, bouton du menu, Échap, seconde entrée), ce qui est sous le doigt (le menu ou son voile, pas l'écran de dessous), un autre écran qui prend la place (notification, « Fermer »), la lecture en échec, le hors-ligne et « Sauvegarder mes tâches ». Il ne mesure pas l'état « pressé » (`:hover` / `:active` d'iOS). Écrit avant la correction : il échouait sur la v44 (menu refermé au toucher), il passe depuis la v45.
 
-`scenarios/agenda.js` (Agenda Google, publication 1) a été **écrit avant le code de l'app**. Sur la v45, 13 des 14 points échouent : il n'y a ni liaison ni bandeau. Le point 1 (« sans lien ») passe déjà et sert de garde.
+`scenarios/agenda.js` (Agenda Google, publication 1) a été **écrit avant le code de l'app**, puis l'app a été écrite pour le suivre. Depuis la v46, ses 15 points passent.
 
-Les 14 points sont indépendants, avec un compte neuf chacun. Tous sont joués, puis le scénario échoue avec la liste de ceux qui ont échoué :
+Les 15 points sont indépendants, avec un compte neuf chacun. Tous sont joués, puis le scénario échoue avec la liste de ceux qui ont échoué :
 
 1. sans lien : aucun bandeau, aucun appel ;
 2. lier : retour propre, un seul `finish`, toujours connecté ;
 3. refus total ;
 4. refus partiel ;
 5. state mauvais, expiré ou réutilisé ;
-6. bandeau dès la première image, sans saut, insensible aux pannes, couleurs de `:root` ;
-7. hors-ligne ;
+6. bandeau dès la première image, sans saut, insensible aux pannes de la **fonction agenda** (lente, bloquée, coupée, en erreur), couleurs de `:root` ; l'entrée chronométrée passe l'écran « À reprendre » s'il apparaît ;
+7. hors-ligne : l'appareil passe hors réseau (comme le mode avion, `page.setOffline`) une fois l'accueil affiché ; la dernière copie reste, aucun appel ;
 8. « Reconnecter » d'au moins 44 px ;
 9. titres hostiles ;
 10. bascule Aujourd'hui / Demain (horloge de la page réglée sur hier 10:00, 19:59, 20:00 et 20:01, toujours dans le passé, pour que le jeton de session reste valable) ;
 11. compte A puis compte B, déconnexion en ligne puis hors-ligne ;
 12. délier ;
 13. choix des agendas ;
-14. lecture refusée par la limite du serveur (`429`) : la copie reste affichée, ou un message neutre sans copie ; ni erreur, ni rouge, ni nouvel essai en rafale.
+14. lecture refusée par la limite du serveur (`429`) : la copie reste affichée, ou un message neutre sans copie ; ni erreur, ni rouge, ni nouvel essai en rafale ;
+15. « status » lent (5 s) : les Réglages arrivent sans l'attendre, avec une ligne neutre, puis se mettent à jour sur place, avec un seul « status ».
 
-Ses sélecteurs (`#agenda-block`, `.agenda-toggle`, `#agenda-settings`, etc.) forment le **contrat d'interface** que l'app devra suivre. Ils sont écrits en tête du fichier. Les vérifications au-delà de la section Agenda des Réglages n'ont encore jamais tourné : elles s'exécuteront quand l'app existera.
+**L'heure.** Après 20:00, l'app montre Demain (règle vérifiée par le point 10). Les points 6, 7, 9, 11 et 14 attendent les événements du jour : ils règlent donc l'horloge de la **page** (jamais celle de la machine) sur aujourd'hui à 14:00, posée sur chaque nouvelle page, et la remettent à zéro à la fin de chacun de ces points. Elle n'est **jamais dans le futur** (même raison que le point 10, le jeton de session) : avant 14:00, l'heure réelle est gardée, et elle est déjà avant 20:00. Le banc a été vérifié vert le soir (après 20:00) avec ce réglage ; un essai **avant 14:00** n'a pas été refait depuis.
+
+Ses sélecteurs (`#agenda-block`, `.agenda-toggle`, `#agenda-settings`, etc.) forment le **contrat d'interface** que l'app suit. Ils sont écrits en tête du fichier.
 
 ## Ajouter un scénario
 
@@ -100,7 +128,8 @@ Un fichier `scenarios/<nom>.js` qui exporte `name` et `async run({ page, fake, a
 
 ## Ce que le banc ne couvre PAS
 
-- **Le service worker et le cache hors-ligne** : absents de la copie. Le démarrage à froid sans réseau et la mise à jour du cache ne sont pas testés ici.
+- **Le service worker et le cache hors-ligne** : absents de la copie. Le démarrage à froid sans réseau et la mise à jour du cache ne sont pas testés ici. Le retour de Google (adresse avec paramètres, `agenda-retour.html`), que le service worker doit laisser au réseau, n'est donc pas vérifié dans un vrai navigateur : seulement hors navigateur, par `serviceWorkerOpen.test.js`. À essayer sur iPhone, dans l'app installée.
+- **« Tout le serveur coupé, réseau présent »** pour l'agenda : le point 6 coupe seulement la fonction agenda, et le point 7 coupe le réseau de l'appareil. Le cas « Supabase entier injoignable alors que le navigateur est en ligne » n'est couvert par aucun point (mesuré une fois à la main : la lecture part après le dessin, échoue, et la copie reste).
 - **Le toucher d'une notification** : le banc dépose lui-même la marque dans la boîte aux lettres et simule le message du service worker. Il vérifie ce que fait l'app, pas le service worker (`serviceWorkerOpen.test.js`, hors navigateur) ni iOS.
 - **https** : la copie parle en `http` au faux serveur.
 - **Le rendu iPhone** : zones d'écran, rebond, flou, clavier. Chrome émule un écran étroit et des événements tactiles, ce n'est pas Safari.
