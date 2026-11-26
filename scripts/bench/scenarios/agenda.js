@@ -18,7 +18,9 @@
 //      hauteur identique et aucun saut quand la réponse arrive ; fonction
 //      lente, bloquée, coupée ou en erreur : « Aujourd'hui » aussi rapide que
 //      sans panne, « copie de HH:MM », aucune erreur ; couleurs de :root.
-//   7. Hors-ligne (serveur injoignable au démarrage) : dernière copie, aucun appel.
+//   7. Hors-ligne (appareil hors réseau, comme le mode avion, dès l'accueil) :
+//      dernière copie, aucun appel. La fonction agenda en panne avec le réseau
+//      présent relève du point 6.
 //   8. À reconnecter : « Reconnecter » d'au moins 44 px (320, 375, 390), pas en
 //      rouge, et qui relance la liaison.
 //   9. Titres hostiles : affichés comme du TEXTE, aucune balise créée, une
@@ -179,6 +181,9 @@ async function resetBrowser(page, appOrigin) {
 
 async function signIn(page, email) {
   await page.waitFor(`!document.getElementById("auth").hidden`, { timeout: 15000, label: "l'écran de connexion" });
+  // Champs vidés d'abord (comme « En un coup ») : l'adresse du compte
+  // précédent peut y être restée.
+  await page.evaluate(`document.getElementById("auth-email").value = ""; document.getElementById("auth-password").value = ""; true`);
   await page.tapSelector("#auth-email");
   await page.typeText(email);
   await page.tapSelector("#auth-password");
@@ -287,13 +292,15 @@ const EVENTS = [
   { id: "e3", calendarId: "principal", day: 1, start: "08:00", end: "08:15", title: "Train" },
 ];
 
-// Entrée dans l'app chronométrée dans la page : « Commencer » -> « Aujourd'hui ».
+// Entrée dans l'app chronométrée dans la page : « Commencer » -> « Aujourd'hui »,
+// en passant « À reprendre » s'il apparaît (comme toMain).
 const TIMED_ENTRY = `new Promise((done) => {
   const t0 = performance.now();
   let loading = false;
   document.getElementById("welcome-continue").click();
   const tick = () => {
     if (!document.getElementById("screen-loading").hidden) loading = true;
+    if (!document.getElementById("reprise").hidden) document.querySelector("#reprise [data-exit]")?.click();
     if (${isMain}) return done({ ms: performance.now() - t0, loading });
     if (performance.now() - t0 > 10000) return done({ ms: Infinity, loading });
     requestAnimationFrame(tick);
@@ -539,15 +546,18 @@ export async function run({ page, fake, appOrigin, log }) {
       }
     });
 
-    // 7. Hors-ligne au démarrage.
+    // 7. Hors-ligne dès l'accueil (comme le mode avion). Sans service worker
+    // dans le banc, la page ne se charge pas hors réseau : elle se charge,
+    // puis l'appareil passe hors réseau avant « Commencer ».
     await point(7, "hors-ligne : dernière copie, aucun appel", async () => {
       const { user } = await freshSession(ctx, "p7", { linked: true, events: EVENTS });
       seedRoutineSkipped(fake, user.id);
       await learnLinkThroughSettings(page);
       await page.waitFor(`${BLOCK}.titles.length > 0 || /2/.test(${BLOCK}.summary ?? "")`, { timeout: SHORT, label: "le bandeau rempli" });
       const callsBefore = fake.agenda.calls.length;
-      fake.setMode("down");
       await reload(page, appOrigin);
+      await page.waitFor(`!document.getElementById("welcome").hidden`, { timeout: 15000, label: "l'accueil" });
+      await page.setOffline(true);
       await toMain(page);
       await new Promise((ok) => setTimeout(ok, 1500));
       const block = await page.evaluate(BLOCK);
