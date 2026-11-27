@@ -9,6 +9,9 @@ supabase/.temp/
 *.pem
 *.key
 
+# Sauvegardes de tâches (« Sauvegarder mes tâches ») : données personnelles
+Sauvegardes/
+
 # Réglages locaux de Claude Code (non versionnés)
 .claude/settings.local.json
 .claude/worktrees/
