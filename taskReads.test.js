@@ -8,6 +8,29 @@ globalThis.fetch = async () => {
   throw new TypeError("network disabled in tests");
 };
 
+// Les longs minuteurs (plafonds de lecture) sont retenus et déclenchés à la
+// main ; les courts (faux IndexedDB) tournent normalement.
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+const timers = new Map(); // faux identifiant -> { fn, ms }
+let timerIds = 0;
+globalThis.setTimeout = (fn, ms, ...args) => {
+  if (!(ms >= 1000)) return realSetTimeout(fn, ms, ...args);
+  const id = `retenu-${++timerIds}`;
+  timers.set(id, { fn, ms });
+  return id;
+};
+globalThis.clearTimeout = (id) => (timers.delete(id) ? undefined : realClearTimeout(id));
+const delays = () => [...timers.values()].map((t) => t.ms);
+const fireTimers = () => { for (const [id, t] of [...timers]) { timers.delete(id); t.fn(); } };
+
+const local = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (local.has(k) ? local.get(k) : null),
+  setItem: (k, v) => local.set(k, String(v)),
+  removeItem: (k) => local.delete(k),
+};
+
 let online = true;
 Object.defineProperty(globalThis.navigator, "onLine", { configurable: true, get: () => online });
 
@@ -16,17 +39,45 @@ const storage = await import("./storage.js");
 const tasks = await import("./tasks.js");
 const routines = await import("./routines.js");
 const sync = await import("./sync.js");
-const { setServerGate } = await import("./authGate.js");
+const { setServerGate, ServerGateClosedError } = await import("./authGate.js");
+const { writeMarker } = await import("./lastUser.js");
 
 const asked = []; // tables interrogées
+// Lectures des tâches retenues si `mute` : le test répond quand il veut.
+let mute = false;
+let pending = []; // { answer(rows), signal }
+let writeError = null;
+let serverTasks = [];
 supabase.from = (table) => {
   asked.push(table);
+  let signal = null;
+  let write = false;
   const query = {
-    then: (ok, ko) => Promise.resolve({ data: [], error: null }).then(ok, ko),
+    abortSignal: (s) => { signal = s; return query; },
+    then: (ok, ko) => {
+      if (write) return Promise.resolve({ data: null, error: writeError }).then(ok, ko);
+      if (!mute || table !== "tasks") return Promise.resolve({ data: serverTasks, error: null }).then(ok, ko);
+      return new Promise((resolve) => {
+        pending.push({ signal, answer: (rows) => resolve({ data: rows, error: null }) });
+      }).then(ok, ko);
+    },
   };
-  for (const name of ["select", "order", "eq", "gte", "lte", "maybeSingle", "abortSignal"]) query[name] = () => query;
+  for (const name of ["select", "order", "eq", "gte", "lte", "maybeSingle"]) query[name] = () => query;
+  for (const name of ["update", "delete"]) query[name] = () => { write = true; return query; };
   return query;
 };
+
+const until = async (condition) => {
+  for (let i = 0; i < 200 && !condition(); i++) await new Promise((ok) => realSetTimeout(ok, 1));
+  assert.ok(condition(), "condition jamais atteinte");
+};
+
+// Une lecture réussie : plus aucune écriture « non relue ».
+async function readOnce() {
+  mute = false;
+  await tasks.listTasks();
+  asked.length = 0;
+}
 
 const copy = (id) => ({ id, user_id: "u1", text: `copie ${id}`, done: false });
 
@@ -34,6 +85,12 @@ beforeEach(() => {
   globalThis.indexedDB = fakeIndexedDB();
   asked.length = 0;
   online = true;
+  mute = false;
+  pending = [];
+  writeError = null;
+  serverTasks = [];
+  timers.clear();
+  local.clear();
   setServerGate(true);
 });
 
@@ -65,4 +122,154 @@ test("online: the reads go to the server", async () => {
   await routines.listRoutinesBetween("2026-11-30", "2026-12-04");
   await routines.listRoutines();
   assert.deepEqual(asked, ["tasks", "daily_routines", "daily_routines", "daily_routines"]);
+});
+
+// --- Plafond des lectures de tâches ------------------------------------------
+
+// Lance loadTasks face à un serveur muet et rend la promesse et le plafond armé.
+async function muteRead() {
+  mute = true;
+  const before = pending.length;
+  const result = sync.loadTasks();
+  await until(() => pending.length === before + 1);
+  return { result, request: pending[before], cap: delays().at(-1) };
+}
+
+test("mute server: after 2 s the local copy, and the request is aborted", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  const { result, request, cap } = await muteRead();
+  assert.equal(cap, 2000);
+  assert.equal(request.signal.aborted, false);
+  fireTimers();
+  assert.deepEqual(await result, [copy("a")]);
+  assert.equal(request.signal.aborted, true);
+});
+
+test("a late answer after the fallback never touches the local copy", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  const { result, request } = await muteRead();
+  fireTimers();
+  await result;
+  request.answer([copy("vieux")]);
+  await new Promise((ok) => realSetTimeout(ok, 20));
+  assert.deepEqual(await storage.getCachedTasks(), [copy("a")]);
+});
+
+test("an answer in time is returned, cached, and the cap is cleared", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  const { result, request } = await muteRead();
+  request.answer([copy("serveur")]);
+  assert.deepEqual(await result, [copy("serveur")]);
+  assert.deepEqual(await storage.getCachedTasks(), [copy("serveur")]);
+  assert.deepEqual(delays(), []);
+});
+
+test("no local copy: 10 s, there is nothing to fall back to", async () => {
+  await readOnce();
+  const { result, cap } = await muteRead();
+  assert.equal(cap, 10000);
+  fireTimers();
+  assert.deepEqual(await result, []);
+});
+
+test("a successful write not read back yet: 10 s, then 2 s again once read", async () => {
+  const writes = [
+    () => tasks.setTag("a", "important", true),
+    () => tasks.setFields("a", { important: true }),
+    () => tasks.setReminderTime("a", "09:00"),
+    () => tasks.setDone("a", true),
+    () => tasks.deleteTask("a"),
+  ];
+  for (const write of writes) {
+    await readOnce();
+    await storage.setCachedTasks([copy("a")]);
+    await write();
+    const first = await muteRead();
+    assert.equal(first.cap, 10000, String(write));
+    first.request.answer([copy("a")]);
+    await first.result;
+    const next = await muteRead();
+    assert.equal(next.cap, 2000, String(write));
+    next.request.answer([copy("a")]);
+    await next.result;
+  }
+});
+
+test("a created task counts as a write too", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  const realFrom = supabase.from;
+  supabase.auth.getUser = async () => ({ data: { user: { id: "u1" } }, error: null });
+  supabase.from = () => ({ insert: (rows) => ({ select: async () => ({ data: rows, error: null }) }) });
+  try {
+    await tasks.createTasksFromLines("Pain");
+  } finally {
+    supabase.from = realFrom;
+  }
+  const { result, cap } = await muteRead();
+  assert.equal(cap, 10000);
+  fireTimers();
+  await result;
+});
+
+test("a failed write does not count: still 2 s", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  writeError = new Error("Load failed");
+  await assert.rejects(tasks.setDone("a", true));
+  const { result, cap } = await muteRead();
+  assert.equal(cap, 2000);
+  fireTimers();
+  await result;
+});
+
+test("a write made while a read is in flight stays « not read back »", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  const early = await muteRead();
+  await tasks.setDone("a", true);
+  early.request.answer([copy("a")]);
+  await early.result;
+  const next = await muteRead();
+  assert.equal(next.cap, 10000);
+  fireTimers();
+  await next.result;
+});
+
+test("an older read answering after a newer one is dropped", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  const older = await muteRead();
+  const newer = await muteRead();
+  newer.request.answer([copy("récent")]);
+  await newer.result;
+  older.request.answer([copy("ancien")]);
+  assert.deepEqual(await older.result, [copy("récent")]);
+  assert.deepEqual(await storage.getCachedTasks(), [copy("récent")]);
+});
+
+test("an answer arriving once the gate is closed is dropped", async () => {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+  mute = true;
+  const result = tasks.listTasks();
+  await until(() => pending.length === 1);
+  setServerGate(false);
+  pending[0].answer([copy("serveur")]);
+  await assert.rejects(result, ServerGateClosedError);
+});
+
+test("an answer arriving after the account changed is dropped", async () => {
+  await readOnce();
+  writeMarker("compte-a", "a@example.test");
+  await storage.setCachedTasks([copy("a")]);
+  mute = true;
+  const result = tasks.listTasks();
+  await until(() => pending.length === 1);
+  writeMarker("compte-b", "b@example.test");
+  pending[0].answer([copy("de-a")]);
+  await assert.rejects(result, /dépassée/);
 });
