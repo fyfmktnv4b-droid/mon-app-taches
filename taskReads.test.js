@@ -48,6 +48,9 @@ let mute = false;
 let pending = []; // { answer(rows), signal }
 let writeError = null;
 let serverTasks = [];
+// Écritures retenues si `holdWrites` : chacune attend answer(erreur).
+let holdWrites = false;
+let heldWrites = [];
 supabase.from = (table) => {
   asked.push(table);
   let signal = null;
@@ -55,6 +58,11 @@ supabase.from = (table) => {
   const query = {
     abortSignal: (s) => { signal = s; return query; },
     then: (ok, ko) => {
+      if (write && holdWrites) {
+        return new Promise((resolve) => {
+          heldWrites.push((error = null) => resolve({ data: null, error }));
+        }).then(ok, ko);
+      }
       if (write) return Promise.resolve({ data: null, error: writeError }).then(ok, ko);
       if (!mute || table !== "tasks") return Promise.resolve({ data: serverTasks, error: null }).then(ok, ko);
       return new Promise((resolve) => {
@@ -89,6 +97,8 @@ beforeEach(() => {
   pending = [];
   writeError = null;
   serverTasks = [];
+  holdWrites = false;
+  heldWrites = [];
   timers.clear();
   local.clear();
   setServerGate(true);
@@ -272,4 +282,116 @@ test("an answer arriving after the account changed is dropped", async () => {
   writeMarker("compte-b", "b@example.test");
   pending[0].answer([copy("de-a")]);
   await assert.rejects(result, /dépassée/);
+});
+
+// --- Écritures en route ------------------------------------------------------
+
+const WRITES = [
+  () => tasks.setTag("a", "important", true),
+  () => tasks.setFields("a", { important: true }),
+  () => tasks.setReminderTime("a", "09:00"),
+  () => tasks.setDone("a", true),
+  () => tasks.deleteTask("a"),
+];
+
+// Lance une écriture qui reste sans réponse ; rend sa promesse et sa réponse.
+async function heldWrite(write = WRITES[3]) {
+  holdWrites = true;
+  const before = heldWrites.length;
+  const done = write();
+  done.catch(() => {});
+  await until(() => heldWrites.length === before + 1);
+  return { done, answer: heldWrites[before] };
+}
+
+// Plafond armé par une lecture lancée maintenant (la lecture est ensuite servie).
+async function capNow() {
+  const { result, request, cap } = await muteRead();
+  request.answer([copy("a")]);
+  await result;
+  return cap;
+}
+
+async function cleanCopy() {
+  await readOnce();
+  await storage.setCachedTasks([copy("a")]);
+}
+
+test("while a write is in flight, a read gets 10 s (the five updates and deletes)", async () => {
+  for (const write of WRITES) {
+    await cleanCopy();
+    const held = await heldWrite(write);
+    assert.equal(await capNow(), 10000, String(write));
+    held.answer();
+    await held.done;
+  }
+});
+
+test("while a task is being created, from getUser() on, a read gets 10 s", async () => {
+  await cleanCopy();
+  let user;
+  const realFrom = supabase.from;
+  supabase.auth.getUser = () => new Promise((resolve) => { user = resolve; });
+  const done = tasks.createTasksFromLines("Pain");
+  await until(() => typeof user === "function");
+  assert.equal(await capNow(), 10000);
+  supabase.from = (table) => (table === "tasks" ? { ...realFrom(table), insert: (rows) => ({ select: async () => ({ data: rows, error: null }) }) } : realFrom(table));
+  user({ data: { user: { id: "u1" } }, error: null });
+  try {
+    await done;
+  } finally {
+    supabase.from = realFrom;
+  }
+});
+
+test("a write that fails leaves nothing in flight and nothing to read back", async () => {
+  await cleanCopy();
+  const held = await heldWrite();
+  held.answer(new Error("Load failed"));
+  await assert.rejects(held.done);
+  assert.equal(await capNow(), 2000);
+});
+
+test("a write that succeeds: still 10 s until read back, then 2 s", async () => {
+  await cleanCopy();
+  const held = await heldWrite();
+  held.answer();
+  await held.done;
+  assert.equal(await capNow(), 10000);
+  assert.equal(await capNow(), 2000);
+});
+
+test("two writes, one answered: the other still counts", async () => {
+  await cleanCopy();
+  const first = await heldWrite(WRITES[0]);
+  const second = await heldWrite(WRITES[3]);
+  first.answer(new Error("Load failed"));
+  await assert.rejects(first.done);
+  assert.equal(await capNow(), 10000);
+  second.answer(new Error("Load failed"));
+  await assert.rejects(second.done);
+  assert.equal(await capNow(), 2000);
+});
+
+test("a write unanswered for 10 s no longer counts, and its mark is removed", async () => {
+  await cleanCopy();
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  let held;
+  try {
+    held = await heldWrite();
+    now = start + 9999;
+    assert.equal(await capNow(), 10000);
+    now = start + 10000;
+    assert.equal(await capNow(), 2000);
+    // Horloge revenue en arrière : une marque seulement ignorée recompterait.
+    now = start + 1;
+    assert.equal(await capNow(), 2000);
+  } finally {
+    Date.now = realNow;
+  }
+  held.answer(new Error("Load failed"));
+  await assert.rejects(held.done);
 });
