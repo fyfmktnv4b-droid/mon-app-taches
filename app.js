@@ -382,7 +382,17 @@ function showReprise(tasks, hier = { yesterday: null, questions: [] }) {
   openRepriseScreen(repriseSection, {
     tasks, habitQuestions: hier.questions, yesterday: hier.yesterday,
     today: todayDateString(), dateLabel: formatHeaderDate(new Date()), onExit: enterApp,
+    onLateWrites: redrawAfterLateWrites,
   });
+}
+
+// Écritures de « À reprendre » finies après la sortie : on redessine
+// « Aujourd'hui » ou l'Historique, sauf si la personne est occupée (saisie,
+// menu ou feuille ouverts) ou lit un message d'erreur, qu'un redessin effacerait.
+function redrawAfterLateWrites() {
+  const busy = document.activeElement === captureInput || appError.textContent !== ""
+    || [menuPanel, reminderSheet, taskMenu, signOutSheet].some((el) => !el.hidden);
+  if (!busy && (currentView === "main" || currentView === "history")) render();
 }
 
 // Bilan de la semaine : plein écran, en lecture seule, recalculé à chaque

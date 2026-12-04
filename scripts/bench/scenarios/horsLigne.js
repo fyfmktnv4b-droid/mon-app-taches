@@ -448,6 +448,41 @@ const POINTS = [
     // Validée à la date d'hier : une fois à jour, elle n'est plus sur « Aujourd'hui ».
     must(places.at(-1)?.place === "absente", `à la fin : ${places.at(-1)?.place}`);
   }],
+  ["message d'erreur affiché à la fin des écritures : pas de redessin, il reste", async (ctx, must, log) => {
+    const { page, fake } = ctx;
+    const task = await openReprise(ctx, "A14", 2);
+    const delay = 6000; // « Aujourd'hui » arrive vers 9 s, les écritures finissent vers 12 s
+    fake.setDelay(delay);
+    await page.evaluate(`(() => {
+      document.querySelector('#reprise [data-id="${task.id}"] [data-action="validate"]').click();
+      document.querySelector("#reprise [data-exit]").click();
+      return true;
+    })()`);
+    await page.waitFor(`${snap}.complete.main && !!document.querySelector('#main-view .task-row[data-id="${task.id}"]')`,
+      { timeout: 20000, label: "« Aujourd'hui » avec la tâche, avant la fin des écritures" });
+    must(task.done === false, "préalable : les écritures étaient déjà finies, le point ne prouve rien");
+    // Erreur de l'app elle-même (tâche trop longue : refusée sans rien envoyer), sans focus dans le champ.
+    await page.evaluate(`(() => {
+      const input = document.getElementById("capture-input");
+      input.value = "x".repeat(1001);
+      document.getElementById("capture-form").requestSubmit();
+      input.value = "";
+      document.querySelector('#main-view .task-row[data-id="${task.id}"]').dataset.before = "1";
+      return true;
+    })()`);
+    must(await page.evaluate(`document.getElementById("app-error").textContent !== ""`), "préalable : aucun message d'erreur affiché");
+    const end = Date.now() + 20000;
+    while (task.done !== true && Date.now() < end) await pause(100);
+    must(task.done === true, "préalable : les écritures n'ont pas fini");
+    await pause(delay + 3000); // un redessin aurait eu le temps de relire et de dessiner
+    const after = await page.evaluate(`({
+      error: document.getElementById("app-error").textContent,
+      sameRow: !!document.querySelector('#main-view .task-row[data-id="${task.id}"][data-before]'),
+    })`);
+    log(`    erreur affichée : ${after.sameRow ? "aucun redessin" : "écran redessiné"}, message ${after.error ? "toujours là" : "effacé"}`);
+    must(after.sameRow, "l'écran a été redessiné");
+    must(after.error !== "", "le message d'erreur a été effacé");
+  }],
 ];
 
 export async function run(ctx) {

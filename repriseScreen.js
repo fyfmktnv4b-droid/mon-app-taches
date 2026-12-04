@@ -47,14 +47,14 @@ let state = null;
 // items  : [{ task (telle qu'avant toute action), action, changes, toUnsorted }]
 // habits : [{ question (voir yesterdayQuestions), answer: null | true | false }]
 //          pour la carte « Hier » de la date `yesterday`.
-export function openRepriseScreen(section, { tasks, habitQuestions = [], yesterday = null, today, dateLabel, onExit }) {
+export function openRepriseScreen(section, { tasks, habitQuestions = [], yesterday = null, today, dateLabel, onExit, onLateWrites }) {
   root = section;
   handledIdsFor(today);
   handledDay = today;
   state = {
     items: tasks.map((task) => ({ task, action: null, changes: null, toUnsorted: false })),
     habits: habitQuestions.map((question) => ({ question, answer: null })),
-    yesterday, today, dateLabel, onExit,
+    yesterday, today, dateLabel, onExit, onLateWrites,
     writes: Promise.resolve(),
     exiting: false,
   };
@@ -218,8 +218,11 @@ async function exit() {
     .then(() => commitHabitAnswers(yesterday, answers).catch((err) => console.error(err)))
     .then(() => commitAbandons(abandoned))
     .catch((err) => console.error(err));
-  await Promise.race([work, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS))]);
-  const { onExit } = state;
+  let written = false;
+  await Promise.race([work.then(() => { written = true; }), new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS))]);
+  const { onExit, onLateWrites } = state;
   state = null;
   onExit();
+  // Sorti avant la fin des écritures : l'écran affiché peut montrer l'ancien état.
+  if (!written) work.then(() => onLateWrites?.());
 }
