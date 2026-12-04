@@ -1,6 +1,13 @@
 import { supabase } from "./supabaseClient.js";
 import { requireServer } from "./authGate.js";
 
+// Mode avion (navigator.onLine faux, fiable dans ce sens) : une LECTURE échoue
+// tout de suite, sans requête ; l'appelant prend la copie locale. Sinon le SDK
+// réessaie pendant ~7 s avant d'échouer. Les écritures ne sont pas concernées.
+function requireNetwork() {
+  if (globalThis.navigator?.onLine === false) throw new Error("Hors-ligne.");
+}
+
 export async function createTasksFromLines(rawText) {
   requireServer();
   const lines = rawText.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
@@ -16,6 +23,7 @@ export async function createTasksFromLines(rawText) {
 
 export async function listTasks() {
   requireServer();
+  requireNetwork();
   const { data, error } = await supabase
     .from("tasks")
     .select("*")

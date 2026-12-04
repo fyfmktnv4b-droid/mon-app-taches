@@ -1,12 +1,20 @@
 import { supabase } from "./supabaseClient.js";
 import { requireServer } from "./authGate.js";
 
+// Mode avion (navigator.onLine faux, fiable dans ce sens) : une LECTURE échoue
+// tout de suite, sans requête ; l'appelant prend la copie locale. Sinon le SDK
+// réessaie pendant ~7 s avant d'échouer. Les écritures ne sont pas concernées.
+function requireNetwork() {
+  if (globalThis.navigator?.onLine === false) throw new Error("Hors-ligne.");
+}
+
 // Lecture de la routine d'un jour. RLS filtre sur l'utilisateur : pas besoin
 // de passer le user_id, et impossible de lire celle de quelqu'un d'autre.
 // maybeSingle() renvoie null — et non une erreur — quand la journée n'a pas
 // encore de ligne, ce qui est le cas normal au premier réveil.
 export async function fetchRoutine(localDate) {
   requireServer();
+  requireNetwork();
   const { data, error } = await supabase
     .from("daily_routines")
     .select("local_date, checks")
@@ -39,6 +47,7 @@ export async function setRoutineCheck(localDate, key, value) {
 // bilan de la semaine. Un jour sans ligne est simplement absent du résultat.
 export async function listRoutinesBetween(fromDate, toDate) {
   requireServer();
+  requireNetwork();
   const { data, error } = await supabase
     .from("daily_routines")
     .select("local_date, checks")
@@ -51,6 +60,7 @@ export async function listRoutinesBetween(fromDate, toDate) {
 
 export async function listRoutines() {
   requireServer();
+  requireNetwork();
   const { data, error } = await supabase
     .from("daily_routines")
     .select("local_date, checks, created_at, updated_at")
