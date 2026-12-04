@@ -169,6 +169,69 @@ const CLEAR_CACHED_TASKS = `new Promise((done, fail) => {
   };
 })`;
 
+// --- Écriture en route ------------------------------------------------------
+
+const WRITE_DELAY_MS = 4000; // chaque requête attend 4 s : l'écriture est encore en route à la lecture
+const SETTLE_MS = 17000;     // écritures et relectures sont terminées depuis longtemps
+
+// Où la tâche `id` est dessinée sur « Aujourd'hui ».
+const placeOf = (id) => `(() => {
+  const row = document.querySelector('#main-view .task-row[data-id="${id}"]');
+  if (!row) return "absente";
+  if (row.classList.contains("task-done-row")) return "Terminé";
+  if (row.classList.contains("task-unsorted")) return "À trier";
+  const box = row.closest(".priority-card") ? "Important" : "Autres";
+  return row.querySelector(".task-done").checked ? box + " (cochée)" : box + " (ouverte)";
+})()`;
+
+// Relève les endroits successifs de la tâche pendant `ms`, une fois « Aujourd'hui » affiché.
+async function watchPlace(page, id, ms) {
+  const places = [];
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const place = await page.evaluate(`(${snap}.complete.main ? ${placeOf(id)} : null)`);
+    if (place && places.at(-1)?.place !== place) places.push({ place, t: Date.now() - t0 });
+    await pause(100);
+  }
+  return places;
+}
+
+const story = (places) => places.map((p) => `${p.place} à ${p.t} ms`).join(", puis ") || "jamais affiché";
+
+// Une tâche Important créée il y a `daysAgo` jours : « À reprendre » la propose au démarrage.
+async function openReprise({ page, fake, appOrigin }, tag, daysAgo) {
+  fake.setMode("online");
+  fake.setDelay(0);
+  await page.setOffline(false);
+  await resetBrowser(page, appOrigin);
+  const { email, user } = seedAccount(fake, tag);
+  const created = new Date(Date.now() - daysAgo * 86400000).toISOString();
+  seedTask(fake, user.id, `${tag} en attente`, { created_at: created, important_since: day(-daysAgo) });
+  const task = fake.db.tasks.at(-1);
+  await page.goto(`${appOrigin}/`);
+  await signIn(page, email);
+  await page.waitFor(`${visible("welcome")} && !document.getElementById("welcome-continue").disabled`, { timeout: 25000, label: "l'accueil" });
+  await page.tapSelector("#welcome-continue");
+  await page.waitFor(`(() => {
+    if (${visible("routine")} && !document.getElementById("routine-skip").disabled) document.getElementById("routine-skip").click();
+    return ${visible("reprise")} && !!document.querySelector('#reprise [data-id="${task.id}"]');
+  })()`, { timeout: 25000, label: "l'écran « À reprendre » avec la tâche" });
+  await pause(3300);
+  return task;
+}
+
+// Traite la tâche sur « À reprendre » (`action`), sort aussitôt, puis relève où
+// elle apparaît sur « Aujourd'hui ».
+async function repriseExit({ page, fake }, task, action) {
+  fake.setDelay(WRITE_DELAY_MS);
+  await page.evaluate(`(() => {
+    document.querySelector('#reprise [data-id="${task.id}"] [data-action="${action}"]').click();
+    document.querySelector("#reprise [data-exit]").click();
+    return true;
+  })()`);
+  return watchPlace(page, task.id, SETTLE_MS);
+}
+
 const POINTS = [
   ["mode avion : chaque écran arrive tout de suite, d'après la copie", async (ctx, must, log) => {
     const { page } = ctx;
@@ -350,6 +413,40 @@ const POINTS = [
     } finally {
       await restore();
     }
+  }],
+
+  ["écriture en route, écran principal : la tâche validée ne redevient pas ouverte", async (ctx, must, log) => {
+    const { page, fake } = ctx;
+    const { user } = await start(ctx, "A11");
+    const target = fake.db.tasks.find((t) => t.user_id === user.id && t.text === "A11 ouverte 1");
+    const row = `#main-view .task-row[data-id="${target.id}"]`;
+    fake.setDelay(WRITE_DELAY_MS);
+    await page.evaluate(`(() => {
+      document.querySelector('${row} .task-done').click();
+      document.querySelector('${row} .validate-btn').click();
+      setTimeout(() => document.dispatchEvent(new Event("visibilitychange")), 100); // retour au premier plan
+      return true;
+    })()`);
+    const places = await watchPlace(page, target.id, 13000);
+    log(`    « Validé ? » puis retour au premier plan : ${story(places)}`);
+    must(!places.some((p) => p.place.endsWith("(ouverte)")), `la tâche est redevenue ouverte : ${story(places)}`);
+    must(places.at(-1)?.place === "Terminé", `à la fin : ${places.at(-1)?.place}`);
+  }],
+
+  ["« À reprendre », « Récupérer » puis sortie : la tâche passe dans « À trier »", async (ctx, must, log) => {
+    const task = await openReprise(ctx, "A12", 10);
+    const places = await repriseExit(ctx, task, "recover");
+    log(`    « Récupérer » (semaine passée), sur « Aujourd'hui » : ${story(places)}`);
+    must(!places.some((p) => p.place.startsWith("Important")), `encore montrée dans Important : ${story(places)}`);
+    must(places.at(-1)?.place === "À trier", `à la fin : ${places.at(-1)?.place}`);
+  }],
+
+  ["« À reprendre », « Valider » puis sortie : la tâche ne reste pas ouverte", async (ctx, must, log) => {
+    const task = await openReprise(ctx, "A13", 2);
+    const places = await repriseExit(ctx, task, "validate");
+    log(`    « Valider », sur « Aujourd'hui » : ${story(places)}`);
+    // Validée à la date d'hier : une fois à jour, elle n'est plus sur « Aujourd'hui ».
+    must(places.at(-1)?.place === "absente", `à la fin : ${places.at(-1)?.place}`);
   }],
 ];
 
