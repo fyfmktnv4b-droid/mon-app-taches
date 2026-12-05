@@ -340,13 +340,14 @@ const POINTS = [
     must(shown.split("A6 hors-ligne").length === 2, "l'écran n'affiche pas la tâche exactement une fois");
   }],
 
-  ["sans copie locale ET hors-ligne : mêmes écrans qu'en v46, sans l'attente", async (ctx, must, log) => {
+  ["sans copie locale ET hors-ligne : « les tâches s'afficheront », pas « rien », sans l'attente", async (ctx, must, log) => {
     const { page } = ctx;
     await start(ctx, "A7");
     await page.evaluate(CLEAR_CACHED_TASKS);
     await page.setOffline(true);
-    // Textes relevés sur la v46 : les tâches existent sur le serveur, l'app ne les a plus.
-    for (const [trip, expected] of [["history", "Aucune tâche archivée"], ["close", "Rien de trié pour l'instant"]]) {
+    // Les tâches existent sur le serveur, l'app ne les a plus : elle le dit.
+    const expected = "Tes tâches s'afficheront dès que le réseau revient.";
+    for (const trip of ["history", "close"]) {
       const r = await travel(page, TRIPS[trip]);
       log(`    sans copie, mode avion | ${TRIPS[trip].label} : ${describe(r)}, « ${expected} » ${r.text.includes(expected) ? "affiché" : "ABSENT"}`);
       must(r.text.includes(expected), `${TRIPS[trip].label} : « ${expected} » absent`);
@@ -354,6 +355,7 @@ const POINTS = [
     }
     const bilan = await travel(page, TRIPS.bilan);
     log(`    sans copie, mode avion | ${TRIPS.bilan.label} : ${describe(bilan)}, affiche « ${bilan.text.replace(/\s+/g, " ").slice(0, 220)} »`);
+    must(bilan.text.includes(expected), `${TRIPS.bilan.label} : « ${expected} » absent`);
     must(bilan.total !== null && bilan.total < OFFLINE_MAX_MS, `${TRIPS.bilan.label} : ${describe(bilan)}`);
   }],
 
