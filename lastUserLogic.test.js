@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { maskEmail, makeMarker, parseMarker, cacheOwner, MIXED_OWNERS } from "./lastUserLogic.js";
+import { maskEmail, makeMarker, parseMarker, cacheOwner, MIXED_OWNERS, parseTasksRead, tasksNeverRead } from "./lastUserLogic.js";
 
 test("maskEmail keeps only the first letter and the domain", () => {
   assert.equal(maskEmail("utilisateur@example.test"), "u…@example.test");
@@ -46,4 +46,53 @@ test("cacheOwner finds the single owner of the cached tasks", () => {
 test("cacheOwner flags a cache holding two accounts", () => {
   assert.equal(cacheOwner([{ user_id: "user-A" }, { user_id: "user-B" }]), MIXED_OWNERS);
   assert.notEqual(MIXED_OWNERS, "user-A");
+});
+
+// --- « Message ou texte vide habituel » : la table de vérité, case par case --
+
+// Une vraie tâche porte `updated_at` (posé par le serveur seul) ; une tâche
+// créée hors-ligne et pas encore relue ne l'a pas.
+const COPIES = {
+  "copie vide": [],
+  "provisoires seulement": [{ id: "p" }],
+  "vraies tâches": [{ id: "r", updated_at: "2026-12-01T10:00:00Z" }, { id: "p" }],
+};
+const MARKS = {
+  "repère absent": { mark: null, deletePending: false },
+  "repère d'un autre compte": { mark: { userId: "user-B", hasRows: false }, deletePending: false },
+  "repère « lue, vide »": { mark: { userId: "user-A", hasRows: false }, deletePending: false },
+  "repère « lue, avec tâches »": { mark: { userId: "user-A", hasRows: true }, deletePending: false },
+  "« avec tâches » + suppression en file": { mark: { userId: "user-A", hasRows: true }, deletePending: true },
+};
+// true = message ; false = texte habituel. Colonnes dans l'ordre de COPIES.
+const TABLE = {
+  "repère absent": [true, true, false],
+  "repère d'un autre compte": [true, true, false],
+  "repère « lue, vide »": [false, false, false],
+  "repère « lue, avec tâches »": [true, true, false],
+  "« avec tâches » + suppression en file": [false, false, false],
+};
+for (const [markLabel, expected] of Object.entries(TABLE)) {
+  Object.entries(COPIES).forEach(([copyLabel, tasks], column) => {
+    test(`${markLabel} × ${copyLabel} : ${expected[column] ? "message" : "texte habituel"}`, () => {
+      assert.equal(tasksNeverRead({ tasks, userId: "user-A", ...MARKS[markLabel] }), expected[column]);
+    });
+  });
+}
+
+test("sans repère valable, une suppression en file ne change rien : message", () => {
+  for (const mark of [null, { userId: "user-B", hasRows: true }]) {
+    assert.equal(tasksNeverRead({ tasks: [], userId: "user-A", mark, deletePending: true }), true);
+  }
+});
+
+test("compte inconnu : jamais de message", () => {
+  assert.equal(tasksNeverRead({ tasks: [], userId: null, mark: null, deletePending: false }), false);
+});
+
+test("parseTasksRead refuse un repère absent ou abîmé", () => {
+  assert.deepEqual(parseTasksRead('{"userId":"user-A","hasRows":false,"autre":1}'), { userId: "user-A", hasRows: false });
+  for (const raw of [null, "", "pas du JSON", "null", '{"userId":""}', '{"userId":"user-A"}', '{"userId":"user-A","hasRows":"non"}']) {
+    assert.equal(parseTasksRead(raw), null, String(raw));
+  }
 });

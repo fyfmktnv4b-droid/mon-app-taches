@@ -3,11 +3,11 @@ import { loadTasks, captureTasks, updateFields, updateDone, removeTask, updateRe
 import { clearLocalData, getCachedTasks, getPendingMutations } from "./storage.js";
 import { setServerGate } from "./authGate.js";
 import { authTransition, authInput, serverGateOpen, offlineBannerText, SYNCING_TEXT_MS, signOutStep, signOutSheetText } from "./authLogic.js";
-import { readMarker, writeMarker, clearMarker } from "./lastUser.js";
-import { cacheOwner } from "./lastUserLogic.js";
+import { readMarker, writeMarker, clearMarker, copyNeverRead } from "./lastUser.js";
+import { cacheOwner, TASKS_PENDING_TEXT } from "./lastUserLogic.js";
 import { MAX_TASK_LENGTH, longestTooLongLine, importanceFields } from "./syncLogic.js";
 import { getImportant, getOthers, getUnsorted, getSorted, splitActiveAndArchived, splitOpenAndDone } from "./quadrants.js";
-import { fullExportJson } from "./export.js";
+import { exportBackup, EXPORT_PENDING_TEXT } from "./export.js";
 import { getSettings, setReminderTimes, setNotificationsEnabled, setWeeklyReviewEnabled } from "./settings.js";
 import {
   parseWeeklyReviewTime, weeklyReviewTimeForInput, SAVED_TIMES_MESSAGE, SAVED_SWITCH_MESSAGE,
@@ -66,6 +66,7 @@ const signUpButton = document.getElementById("auth-signup");
 const signOutButton = document.getElementById("sign-out");
 const exportButton = document.getElementById("export-json");
 const appError = document.getElementById("app-error");
+const appNote = document.getElementById("app-note");
 const mainView = document.getElementById("main-view");
 const headerDate = document.getElementById("header-date");
 const headerTitle = document.getElementById("header-title");
@@ -249,6 +250,7 @@ function showAuth() {
 // nouveau dessin.
 function forgetShownData() {
   mainView.innerHTML = "";
+  appNote.textContent = "";
   delete mainView.dataset.view;
   routineHost.innerHTML = "";
   agendaHost.replaceChildren();
@@ -390,9 +392,22 @@ function showReprise(tasks, hier = { yesterday: null, questions: [] }) {
 // « Aujourd'hui » ou l'Historique, sauf si la personne est occupée (saisie,
 // menu ou feuille ouverts) ou lit un message d'erreur, qu'un redessin effacerait.
 function redrawAfterLateWrites() {
-  const busy = document.activeElement === captureInput || appError.textContent !== ""
+  if (!isBusy() && (currentView === "main" || currentView === "history")) render();
+}
+
+// Personne occupée (saisie, menu ou feuille ouverts) ou message d'erreur
+// affiché : aucun redessin de notre propre initiative.
+function isBusy() {
+  return document.activeElement === captureInput || appError.textContent !== ""
     || [menuPanel, reminderSheet, taskMenu, signOutSheet].some((el) => !el.hidden);
-  if (!busy && (currentView === "main" || currentView === "history")) render();
+}
+
+// Retour du réseau : le Bilan resté sur « les tâches s'afficheront » se redessine,
+// une seule fois (aucun nouvel essai si la lecture échoue). Un Bilan normal ne
+// bouge pas. Les autres écrans sont redessinés par initSync.
+function redrawPendingBilan() {
+  if (currentView !== "bilan" || bilanSection.hidden || isBusy()) return;
+  if (bilanSection.querySelector(".bilan-pending")) showBilan({ loading: false });
 }
 
 // Bilan de la semaine : plein écran, en lecture seule, recalculé à chaque
@@ -708,6 +723,8 @@ async function renderMainView({ arriving = false } = {}) {
   const agendaCopy = arriving && agendaUser ? settlesWithin(agendaReads.arrive(agendaUser), AGENDA_COPY_WAIT_MS) : null;
   const [allTasks, routineData] = await Promise.all([loadTasks(), readRoutineBlock(), agendaCopy]);
   if (currentView !== "main") return; // un autre écran a été demandé entre-temps (voir render)
+  const neverRead = await copyNeverRead(allTasks);
+  if (currentView !== "main") return;
   shownTasks = new Map(allTasks.map((t) => [t.id, t]));
   const today = todayDateString();
   const { active } = splitActiveAndArchived(allTasks, today);
@@ -789,7 +806,9 @@ async function renderMainView({ arriving = false } = {}) {
         </div>
       </section>` : ""}
 
-    ${nothingSorted && !waiting.length ? '<p class="empty empty-all">Rien de trié pour l\'instant</p>' : ""}
+    ${nothingSorted && !waiting.length
+      ? neverRead ? `<p class="empty empty-all" role="status">${TASKS_PENDING_TEXT}</p>` : '<p class="empty empty-all">Rien de trié pour l\'instant</p>'
+      : ""}
   `;
 
   mainView.querySelector(".unsorted-toggle")?.addEventListener("click", (event) => {
@@ -837,13 +856,16 @@ async function renderMainView({ arriving = false } = {}) {
 async function renderHistoryView() {
   const allTasks = await loadTasks();
   if (currentView !== "history") return; // voir render
+  const neverRead = await copyNeverRead(allTasks);
+  if (currentView !== "history") return;
   const { archived } = splitActiveAndArchived(allTasks, todayDateString());
   archived.sort((a, b) => (b.completed_at ?? "").localeCompare(a.completed_at ?? ""));
 
   setHeader("Historique");
   mainView.dataset.view = "history";
   mainView.innerHTML = `
-    <div id="history-list">${archived.map(historyRowHtml).join("") || '<p class="empty">Aucune tâche archivée</p>'}</div>
+    <div id="history-list">${archived.map(historyRowHtml).join("")
+      || (neverRead ? `<p class="empty" role="status">${TASKS_PENDING_TEXT}</p>` : '<p class="empty">Aucune tâche archivée</p>')}</div>
   `;
   // Read-only per spec — no wireTaskRows here.
 }
@@ -1021,6 +1043,7 @@ async function renderSettingsView() {
 async function render({ loading = false, before = null } = {}) {
   if (!APP_VIEWS.has(currentView)) return; // un écran plein est demandé (Bilan, Ma routine…)
   const view = currentView;
+  appNote.textContent = ""; // la note de l'export ne survit pas à un redessin
   try {
     await swapScreen(async () => {
       if (before) await before();
@@ -1350,19 +1373,28 @@ signOutAnyway.addEventListener("click", () => {
   runSignOut(() => (authState === "verified" ? signOutFromServer() : startSignOut()));
 });
 
-exportButton.addEventListener("click", () => {
-  safely(async () => {
-    const tasks = await loadTasks();
-    const routines = await loadAllRoutines();
-    const json = fullExportJson(tasks, routines);
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `mes-taches-${todayDateString()}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  });
+function downloadBackup(json) {
+  const blob = new Blob([json], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `mes-taches-${todayDateString()}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+exportButton.addEventListener("click", async () => {
+  appNote.textContent = "";
+  let saved = false;
+  const done = await safely(async () => {
+    saved = await exportBackup({
+      loadTasks, isNeverRead: copyNeverRead, loadRoutines: loadAllRoutines, download: downloadBackup,
+    });
+  }, { redraw: false });
+  if (!done) return;
+  if (saved) render();
+  // Pas de redessin après la note : il l'effacerait aussitôt.
+  else appNote.textContent = EXPORT_PENDING_TEXT;
 });
 
 captureInput.addEventListener("input", fitCaptureInput);
@@ -1462,6 +1494,7 @@ async function handleAuthEvent(session, event) {
   if (out.flush) {
     // Retour du réseau, même compte : on reste sur l'écran et la file repart.
     flushQueue().catch(() => {}).then(() => { if (!appSection.hidden) render(); });
+    flushQueue().catch(() => {}).then(redrawPendingBilan); // même envoi, partagé
   }
 }
 
@@ -1521,6 +1554,8 @@ window.addEventListener("online", () => {
   if (authState === "offline") onlineSince = Date.now();
   updateOfflineBanner();
   recheckIfOffline();
+  // Session déjà vérifiée : aucun événement d'authentification ne suivra.
+  if (authState === "verified") flushQueue().catch(() => {}).then(redrawPendingBilan);
 });
 window.addEventListener("offline", () => {
   onlineSince = null;

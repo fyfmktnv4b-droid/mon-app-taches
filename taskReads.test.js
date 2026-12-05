@@ -40,7 +40,7 @@ const tasks = await import("./tasks.js");
 const routines = await import("./routines.js");
 const sync = await import("./sync.js");
 const { setServerGate, ServerGateClosedError } = await import("./authGate.js");
-const { writeMarker } = await import("./lastUser.js");
+const { writeMarker, copyNeverRead } = await import("./lastUser.js");
 
 const asked = []; // tables interrogées
 // Lectures des tâches retenues si `mute` : le test répond quand il veut.
@@ -394,4 +394,46 @@ test("a write unanswered for 10 s no longer counts, and its mark is removed", as
   }
   held.answer(new Error("Load failed"));
   await assert.rejects(held.done);
+});
+
+// --- Repère « tâches lues sur le serveur » -----------------------------------
+
+const MARK_KEY = "mon-app-taches.tasksRead";
+const readMark = () => JSON.parse(local.get(MARK_KEY) ?? "null");
+
+test("a server read answered with zero rows marks the account « read, empty »", async () => {
+  writeMarker("user-mark", "a@example.test");
+  local.delete(MARK_KEY);
+  const { result, request } = await muteRead();
+  request.answer([]);
+  await result;
+  assert.deepEqual(readMark(), { userId: "user-mark", hasRows: false });
+  assert.equal(await copyNeverRead([]), false, "zéro tâche réellement lue : textes habituels");
+});
+
+test("a server read with rows marks the account « read, with tasks »", async () => {
+  writeMarker("user-mark", "a@example.test");
+  const { result, request } = await muteRead();
+  request.answer([copy("a")]);
+  await result;
+  assert.deepEqual(readMark(), { userId: "user-mark", hasRows: true });
+});
+
+test("a read that gives up, or is refused offline, writes no mark", async () => {
+  writeMarker("user-mark", "a@example.test");
+  await storage.setCachedTasks([]);
+  local.delete(MARK_KEY);
+  const { result } = await muteRead();
+  fireTimers();
+  assert.deepEqual(await result, []); // la copie, vide
+  online = false;
+  await assert.rejects(tasks.listTasks(), /Hors-ligne/);
+  assert.equal(readMark(), null);
+  assert.equal(await copyNeverRead([]), true);
+});
+
+test("clearLocalData (sign-out, other account) removes the mark", async () => {
+  local.set(MARK_KEY, JSON.stringify({ userId: "user-mark", hasRows: true }));
+  await storage.clearLocalData();
+  assert.equal(readMark(), null);
 });

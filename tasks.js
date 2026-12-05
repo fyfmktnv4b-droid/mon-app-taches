@@ -1,7 +1,7 @@
 import { supabase } from "./supabaseClient.js";
 import { requireServer } from "./authGate.js";
 import { getCachedTasks } from "./storage.js";
-import { readMarker } from "./lastUser.js";
+import { readMarker, markTasksRead } from "./lastUser.js";
 
 // Mode avion (navigator.onLine faux, fiable dans ce sens) : une LECTURE échoue
 // tout de suite, sans requête ; l'appelant prend la copie locale. Sinon le SDK
@@ -109,6 +109,7 @@ export async function listTasks() {
   if (read < lastAnswered || account !== (readMarker()?.userId ?? null)) throw new Error("Lecture dépassée.");
   lastAnswered = read;
   writesRead = Math.max(writesRead, writesAtStart);
+  markTasksRead(account, data.length);
   return data;
 }
 

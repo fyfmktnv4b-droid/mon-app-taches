@@ -10,6 +10,8 @@
 import { loadTasksForReprise } from "./reprise.js";
 import { listRoutinesBetween } from "./routines.js";
 import { getCachedTasks, getCachedRoutines, setCachedRoutine, getPendingMutations } from "./storage.js";
+import { copyNeverRead } from "./lastUser.js";
+import { loadTasks } from "./sync.js";
 import { applyRoutineMutation } from "./routineLogic.js";
 import { weekStart, weekDates, missingPastDays } from "./bilanLogic.js";
 
@@ -30,7 +32,11 @@ export async function loadLocalTasks() {
   }
 }
 
-export function loadFreshTasks() {
+// Copie jamais lue : elle ne peut rien montrer, on attend donc la lecture
+// normale (plafond de tasks.js, 10 s sur une copie vide) au lieu des 2 s de
+// « À reprendre ». Seul le Bilan passe par ici.
+export async function loadFreshTasks() {
+  if (await copyNeverRead(await loadLocalTasks())) return loadTasks();
   return loadTasksForReprise();
 }
 
@@ -45,7 +51,7 @@ export async function loadBilanData(today) {
       return { source: "unavailable" };
     }),
   ]);
-  return { tasks, habits };
+  return { tasks, habits, neverRead: await copyNeverRead(tasks) };
 }
 
 async function pendingMutations() {

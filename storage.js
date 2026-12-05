@@ -13,6 +13,9 @@ const TASKS_STORE = "tasks_cache";
 const QUEUE_STORE = "pending_mutations";
 const ROUTINES_STORE = "routines_cache";
 const AGENDA_STORE = "agenda_cache";
+// Repère « tâches lues sur le serveur » (localStorage, voir lastUser.js). Il
+// accompagne la copie des tâches : effacé avec elle, par clearLocalData.
+export const TASKS_READ_KEY = "mon-app-taches.tasksRead";
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -129,6 +132,12 @@ export async function enqueueMutation(mutation) {
 // user on a shared device would see the previous user's tasks and have their
 // leftover queued mutations replayed against the new account.
 export async function clearLocalData() {
+  // D'abord : si l'effacement échoue, mieux vaut « jamais lue » que « lue ».
+  try {
+    localStorage.removeItem(TASKS_READ_KEY);
+  } catch (_err) {
+    // localStorage inaccessible : il n'y a pas de repère non plus.
+  }
   const db = await openDb();
   const stores = [TASKS_STORE, QUEUE_STORE, ROUTINES_STORE, AGENDA_STORE];
   const tx = db.transaction(stores, "readwrite");

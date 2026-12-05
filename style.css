@@ -227,6 +227,10 @@ header h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02e
 
 #app-error { flex: 0 0 auto; margin: 0; color: var(--error); font-size: 13px; padding: 0 20px; }
 #app-error:empty { display: none; }
+/* Note discrète (export impossible). Vide : retirée de la mise en page mais
+   gardée pour VoiceOver, comme .field-status. */
+#app-note { flex: 0 0 auto; margin: 0; padding: 0 20px 8px; }
+#app-note:empty { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 #main-view { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
 /* Les cartes gardent leur hauteur naturelle : sans ça, la colonne flex les écrase
    (surtout celles à coins arrondis) au lieu de faire défiler la zone. */
@@ -811,6 +815,8 @@ header h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02e
 .bilan-list { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 18px; }
 
 .bilan-hero { background: var(--sage-deep); color: var(--cream); border-radius: 22px; padding: 20px 18px; }
+/* Copie jamais lue : pas de carte sombre, la phrase seule, discrète. */
+.bilan-hero.bilan-pending { background: none; text-align: center; }
 .bilan-hero-title { margin: 0 0 14px; font-size: 22px; font-weight: 700; line-height: 1.25; }
 .bilan-bar { height: 12px; border-radius: 999px; overflow: hidden; }
 .bilan-bar svg { display: block; width: 100%; height: 100%; }

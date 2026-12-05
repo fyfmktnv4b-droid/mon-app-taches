@@ -8,6 +8,7 @@ import {
 } from "./bilanLogic.js";
 import { DEFAULT_HABITS } from "./habits.js";
 import { loadBilanData } from "./bilan.js";
+import { TASKS_PENDING_TEXT } from "./lastUserLogic.js";
 import { closeFooterHtml } from "./closeFooter.js";
 
 const HABITS_OFFLINE = "Indisponible hors-ligne";
@@ -37,10 +38,10 @@ export async function openBilanScreen(section, {
   const openId = ++openCount;
   const now = new Date();
   const today = localDateString(now);
-  const { tasks, habits } = await load(today);
+  const { tasks, habits, neverRead = false } = await load(today);
   if (openId !== openCount || !isWanted()) return false;
   root = section;
-  state = { now, today, tasks, habits, excludedIds, onClose };
+  state = { now, today, tasks, habits, neverRead, excludedIds, onClose };
   if (!root.dataset.wired) {
     root.addEventListener("click", onClick);
     root.dataset.wired = "true";
@@ -61,23 +62,33 @@ function onClick(event) {
 }
 
 function render() {
-  const { now, today, tasks, habits, excludedIds } = state;
+  const { now, today, tasks, habits, neverRead, excludedIds } = state;
   const summary = weekSummary(tasks, now, undefined, excludedIds);
   const end = endMessage(summary);
+  // Copie jamais lue et rien à montrer : pas de chiffres à zéro.
+  const pending = neverRead && summary.total === 0;
   root.innerHTML = `
     <header class="bilan-head">
       <p class="bilan-date">${escapeHtml(weekRangeLabel(today))}</p>
       <h1 class="bilan-title">Bilan de la semaine</h1>
     </header>
     <div class="bilan-list">
-      ${heroHtml(summary)}
+      ${pending ? pendingHtml() : `${heroHtml(summary)}
       ${tilesHtml(summary, isClosingTime(now))}
-      ${summary.undated ? undatedHtml(summary.undated) : ""}
+      ${summary.undated ? undatedHtml(summary.undated) : ""}`}
       ${habitsHtml(habits, today)}
       ${end ? `<p class="bilan-end">${escapeHtml(end)}</p>` : ""}
     </div>
     ${closeFooterHtml()}
   `;
+}
+
+// Garde la classe bilan-hero : c'est elle qui dit l'écran « complet » (banc).
+function pendingHtml() {
+  return `
+    <section class="bilan-hero bilan-pending">
+      <p class="empty" role="status">${escapeHtml(TASKS_PENDING_TEXT)}</p>
+    </section>`;
 }
 
 // Barre : SVG à attributs (aucun style en ligne), couleurs par classes CSS.

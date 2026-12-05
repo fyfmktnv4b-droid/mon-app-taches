@@ -42,3 +42,36 @@ export function cacheOwner(tasks) {
   if (ids.size === 0) return null;
   return ids.size === 1 ? [...ids][0] : MIXED_OWNERS;
 }
+
+// --- Tâches jamais lues sur le serveur ---------------------------------------
+// Sans réseau et sans lecture réussie, une liste vide ne veut pas dire « aucune
+// tâche » : les écrans le disent avec cette phrase au lieu du texte « vide ».
+export const TASKS_PENDING_TEXT = "Tes tâches s'afficheront dès que le réseau revient.";
+
+// Repère « tâches lues » (voir lastUser.js) : { userId, hasRows }, ou null.
+export function parseTasksRead(raw) {
+  if (typeof raw !== "string") return null;
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (_err) {
+    return null;
+  }
+  if (!value || typeof value.userId !== "string" || value.userId === "" || typeof value.hasRows !== "boolean") return null;
+  return { userId: value.userId, hasRows: value.hasRows };
+}
+
+// Vrai si la liste `tasks` (la copie) ne permet pas de dire « aucune tâche ».
+//   - une vraie tâche (`updated_at`, posé par le serveur seul) : la copie a été
+//     remplie, repère ou pas ;
+//   - repère absent ou d'un autre compte : jamais lue ;
+//   - lue avec zéro tâche : vraiment vide ;
+//   - lue avec des tâches qui ont disparu de la copie : copie perdue, sauf si
+//     une suppression en file l'explique.
+// Compte inconnu : on garde les textes habituels.
+export function tasksNeverRead({ tasks, mark, userId, deletePending }) {
+  if (!userId) return false;
+  if (tasks.some((task) => task.updated_at)) return false;
+  if (!mark || mark.userId !== userId) return true;
+  return mark.hasRows && !deletePending;
+}
