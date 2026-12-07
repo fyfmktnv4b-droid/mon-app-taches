@@ -8,7 +8,7 @@ import {
 import { applyMutation, resolveMutationIds, buildOptimisticTasks } from "./syncLogic.js";
 import { applyRoutineMutation, emptyRoutine } from "./routineLogic.js";
 import { serverAllowed } from "./authGate.js";
-import { offlineUserId } from "./lastUser.js";
+import { offlineUserId, readMarker } from "./lastUser.js";
 
 export async function loadTasks() {
   try {
@@ -43,17 +43,25 @@ async function getCurrentUserId() {
   return session.user.id;
 }
 
+async function queueCreate(rawText, userId) {
+  const optimisticTasks = buildOptimisticTasks(rawText, userId);
+  if (optimisticTasks.length === 0) return [];
+  await enqueueMutation({ type: "create", rawText, tasks: optimisticTasks });
+  const cached = await getCachedTasks();
+  await setCachedTasks(applyMutation(cached, { type: "create", tasks: optimisticTasks }));
+  return optimisticTasks;
+}
+
 export async function captureTasks(rawText) {
+  // Hors-ligne connu (navigator.onLine faux, fiable dans ce sens) : en file
+  // tout de suite, sous l'id du repère. getUser() et getSession() peuvent
+  // attendre ~25 s (jeton expiré) ; le vrai user_id vient du serveur au rejeu.
+  const markerId = globalThis.navigator?.onLine === false ? readMarker()?.userId : null;
+  if (markerId) return queueCreate(rawText, markerId);
   try {
     return await createTasksFromLines(rawText);
   } catch (_err) {
-    const userId = await getCurrentUserId();
-    const optimisticTasks = buildOptimisticTasks(rawText, userId);
-    if (optimisticTasks.length === 0) return [];
-    await enqueueMutation({ type: "create", rawText, tasks: optimisticTasks });
-    const cached = await getCachedTasks();
-    await setCachedTasks(applyMutation(cached, { type: "create", tasks: optimisticTasks }));
-    return optimisticTasks;
+    return queueCreate(rawText, await getCurrentUserId());
   }
 }
 

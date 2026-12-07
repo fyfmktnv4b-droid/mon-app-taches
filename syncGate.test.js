@@ -200,3 +200,47 @@ test("gate open but the SDK has no session: a new task is queued under the marke
     clearMarker();
   }
 });
+
+// --- Hors-ligne connu (navigator.onLine faux) : la saisie ne demande rien au SDK ---
+
+async function withBrowserOffline(run) {
+  const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { onLine: false }, configurable: true });
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(globalThis, "navigator", real);
+    setServerGate(false);
+    clearMarker();
+  }
+}
+
+test("browser offline with a marker: a new task is queued at once, without asking the SDK", async () => {
+  await withBrowserOffline(async () => {
+    setServerGate(true);
+    writeMarker("user-A", "u@example.test");
+    const created = await sync.captureTasks("Lait\nOeufs");
+    assert.deepEqual(created.map((t) => t.user_id), ["user-A", "user-A"]);
+    assert.deepEqual((await storage.getPendingMutations()).map((m) => m.type), ["create"]);
+    assert.deepEqual((await storage.getCachedTasks()).map((t) => t.text).sort(), ["Lait", "Oeufs"]);
+    assert.deepEqual(dataCalls, []);
+    assert.equal(networkCalls, 0);
+  });
+});
+
+test("browser offline without a marker: the usual path is unchanged", async () => {
+  await withBrowserOffline(async () => {
+    setServerGate(true);
+    clearMarker();
+    const realGetSession = supabase.auth.getSession;
+    supabase.auth.getSession = async () => { dataCalls.push("auth.getSession"); return { data: { session: { user: { id: "user-S" } } }, error: null }; };
+    try {
+      const created = await sync.captureTasks("Lait");
+      assert.equal(created[0].user_id, "user-S");
+      assert.deepEqual(dataCalls, ["auth.getUser", "auth.getSession"]);
+      assert.deepEqual((await storage.getPendingMutations()).map((m) => m.type), ["create"]);
+    } finally {
+      supabase.auth.getSession = realGetSession;
+    }
+  });
+});
