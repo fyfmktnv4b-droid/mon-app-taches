@@ -172,6 +172,77 @@ async function backOnline({ page, fake }) {
   return page.evaluate(QUEUE);
 }
 
+// --- Mention pendant la capture ---------------------------------------------
+
+const STATUS_TEXT = "Ajout en cours…";
+const STATUS_NET_MS = 1500; // chaque réponse : la capture dure environ 3 s
+
+// Champ vide et aucun message : l'état de repos avant une mesure. L'événement
+// « input » donne au champ la hauteur qu'il a dès qu'on y a tapé (52 px, contre
+// 54 px à l'ouverture), sinon la première capture paraîtrait déplacer la liste.
+const IDLE = `(() => {
+  const input = document.getElementById("capture-input");
+  input.value = "";
+  input.dispatchEvent(new Event("input"));
+  document.getElementById("app-error").textContent = "";
+  return true;
+})()`;
+
+// null si la mention n'existe pas. `readable` : à l'écran, entière, et sans
+// recouvrir le champ ni « + ».
+const STATUS = `(() => {
+  const el = document.getElementById("capture-status");
+  if (!el) return null;
+  const style = getComputedStyle(el);
+  const box = el.getBoundingClientRect();
+  const apart = (id) => {
+    const other = document.getElementById(id).getBoundingClientRect();
+    return box.right <= other.left || box.left >= other.right || box.bottom <= other.top || box.top >= other.bottom;
+  };
+  const rendered = style.display !== "none" && style.visibility !== "hidden";
+  return {
+    role: el.getAttribute("role"),
+    text: el.textContent.trim(),
+    rendered,
+    readable: rendered && Number(style.opacity) > 0 && box.width > 1 && box.height > 1
+      && el.scrollWidth <= el.clientWidth + 1
+      && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight
+      && apart("capture-input") && apart("capture-submit"),
+  };
+})()`;
+
+// Positions à l'écran : le cadre (liste et barre de saisie) et le contenu de la liste.
+const LAYOUT = `(() => {
+  const box = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(" "); };
+  const byId = (id) => box(document.getElementById(id));
+  const frame = Object.fromEntries(["main-view", "capture-form", "capture-input", "capture-submit"].map((id) => [id, byId(id)]));
+  const content = Object.fromEntries([...document.getElementById("main-view").children].map((el, i) => ["liste " + (i + 1), box(el)]));
+  return { ...frame, ...content, frame };
+})()`;
+
+// Noms des éléments qui ne sont plus à la même place.
+const shifts = (from, to) => Object.keys(from).filter((key) => key !== "frame" && from[key] !== to[key]);
+
+// Quand window.__breakCapture est vrai : le serveur refuse la tâche après un
+// délai, puis la file refuse de la garder.
+const BREAKABLE = `(() => {
+  const send = window.fetch;
+  window.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (window.__breakCapture && init?.method === "POST" && url.includes("/rest/v1/tasks")) {
+      await new Promise((ok) => setTimeout(ok, ${STATUS_NET_MS}));
+      throw new TypeError("panne du banc");
+    }
+    return send(input, init);
+  };
+  const add = IDBObjectStore.prototype.add;
+  IDBObjectStore.prototype.add = function (...args) {
+    if (window.__breakCapture && this.name === "pending_mutations") throw new Error("file pleine (banc)");
+    return add.apply(this, args);
+  };
+  return true;
+})()`;
+
 const POINTS = [
   ["hors-ligne, un envoi : une seule tâche", async (ctx, must, log) => {
     const { page, fake } = ctx;
@@ -314,6 +385,58 @@ const POINTS = [
     log(`    réouverture : sur le serveur ${rows(fake, "C9 réouverture").length}, en file ${after.length} (tâche perdue sans message)`);
     must(rows(fake, "C9 réouverture").length === 0, "la tâche a été envoyée alors que le compte avait changé");
     must(after.length === 0, `restées en file : ${after.length}`);
+  }],
+
+  ["mention « Ajout en cours… » : visible pendant la capture, effacée à la fin, sans saut", async (ctx, must, log) => {
+    const { page, fake } = ctx;
+    await start(ctx);
+    await page.evaluate(BREAKABLE);
+    for (const width of [320, 375, 390]) {
+      const at = `à ${width} px`;
+      await page.resize(width, 844);
+      await pause(500);
+
+      // Capture réussie, réseau lent.
+      await page.evaluate(IDLE);
+      const idle = await page.evaluate(STATUS);
+      const before = await page.evaluate(LAYOUT);
+      must(idle !== null, `${at} : aucun élément #capture-status`);
+      must(idle?.role === "status", `${at} : pas de role="status"`);
+      must(idle?.text === "" && idle?.rendered, `${at} : au repos, la mention doit être vide et rester dans la page (pour VoiceOver)`);
+      fake.setDelay(STATUS_NET_MS);
+      await page.evaluate(send(`C10 ${width}`));
+      await pause(300);
+      const during = await page.evaluate(STATUS);
+      const middle = await page.evaluate(LAYOUT);
+      await page.waitFor(`document.getElementById("capture-input").value === ""`, { timeout: WAIT_MS, label: "le champ vidé" });
+      const end = await page.evaluate(STATUS);
+      fake.setDelay(0);
+      await pause(1500);
+      const after = await page.evaluate(LAYOUT);
+      must(during?.text === STATUS_TEXT, `${at} : pendant la capture, mention ${JSON.stringify(during?.text ?? null)}`);
+      must(during?.readable === true, `${at} : mention illisible (cachée, coupée, hors écran ou sur le champ ou « + »)`);
+      must(end?.text === "", `${at} : à la fin, mention ${JSON.stringify(end?.text ?? null)}`);
+      const moved = shifts(before, middle);
+      const left = shifts(before.frame, after.frame);
+      must(moved.length === 0, `${at} : la mise en page bouge pendant la capture (${moved.join(", ")})`);
+      must(left.length === 0, `${at} : la mise en page a bougé après la capture (${left.join(", ")})`);
+
+      // Capture en échec : ni le serveur ni la file n'acceptent la tâche.
+      await page.evaluate(`window.__breakCapture = true`);
+      await page.evaluate(send(`C10 erreur ${width}`));
+      await pause(300);
+      const failing = await page.evaluate(STATUS);
+      await page.waitFor(`document.getElementById("app-error").textContent !== ""`, { timeout: WAIT_MS, label: "le message d'erreur" });
+      await pause(300);
+      const failed = await page.evaluate(STATUS);
+      const field = await page.evaluate(`document.getElementById("capture-input").value`);
+      await page.evaluate(`window.__breakCapture = false`);
+      must(failing?.text === STATUS_TEXT, `${at}, erreur : pendant la capture, mention ${JSON.stringify(failing?.text ?? null)}`);
+      must(failed?.text === "", `${at}, erreur : après l'erreur, mention ${JSON.stringify(failed?.text ?? null)}`);
+      must(field === `C10 erreur ${width}`, `${at}, erreur : le champ contient ${JSON.stringify(field)}`);
+      log(`    ${at} : pendant ${JSON.stringify(during?.text ?? null)}, mise en page ${moved.length + left.length ? "déplacée" : "stable"}`);
+    }
+    await page.resize(390, 844);
   }],
 ];
 

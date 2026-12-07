@@ -23,7 +23,7 @@ Joués dans l'ordre alphabétique des fichiers de `scenarios/` :
 | `agenda.js` | Agenda Google (publication 1) : liaison, bandeau en lecture seule, copie locale (15 points, voir plus bas) |
 | `baseLocale.js` | base locale : mise à niveau 2 → 3 dans le vrai IndexedDB de Chrome |
 | `bilan.js` | « Bilan de la semaine » (en ligne, puis serveur coupé) |
-| `capture.js` | saisie d'une tâche : hors-ligne tout de suite, second envoi pendant la capture, texte gardé, repère d'un autre compte (9 points) |
+| `capture.js` | saisie d'une tâche : hors-ligne tout de suite, second envoi pendant la capture, texte gardé, repère d'un autre compte, mention « Ajout en cours… » (10 points) |
 | `enUnCoup.js` | chaque écran apparaît complet, sans état intermédiaire |
 | `fermer.js` | « Fermer » sur chaque écran du menu (toujours vers « Aujourd'hui ») |
 | `hier.js` | carte « Hier » (rien coché hier, aucune tâche à reprendre) |
