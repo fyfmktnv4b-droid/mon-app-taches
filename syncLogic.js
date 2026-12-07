@@ -73,3 +73,15 @@ export function buildOptimisticTasks(rawText, userId, now = new Date().toISOStri
     created_at: now,
   }));
 }
+
+// Ce qui doit rester dans le champ après la capture réussie de `sent`, sachant
+// qu'il contient maintenant `current`. Des lignes ajoutées après le texte
+// envoyé restent seules ; un texte différent (ou la ligne envoyée, continuée)
+// reste entier : rien de ce qui n'est pas parti n'est effacé.
+export function textLeftAfterCapture(current, sent) {
+  if (!current.startsWith(sent)) return current;
+  const added = current.slice(sent.length);
+  if (added.trim() === "") return "";
+  if (!sent.endsWith("\n") && !added.startsWith("\n")) return current;
+  return added.replace(/^\n+/, "");
+}

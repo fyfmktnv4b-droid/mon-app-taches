@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyMutation, resolveMutationIds, buildOptimisticTasks, longestTooLongLine, MAX_TASK_LENGTH, importanceFields } from "./syncLogic.js";
+import { applyMutation, resolveMutationIds, buildOptimisticTasks, longestTooLongLine, MAX_TASK_LENGTH, importanceFields, textLeftAfterCapture } from "./syncLogic.js";
 import { recoverChanges, validateChanges, undoChanges, applyChanges } from "./repriseLogic.js";
 
 function makeTask(overrides) {
@@ -212,4 +212,28 @@ test("important_since: Récupérer, Valider and their undo on « À reprendre »
     assert.equal(after.important_since, DAY1);
     assert.equal(applyChanges(after, undoChanges(before, changes)).important_since, DAY1);
   }
+});
+
+// --- Texte à laisser dans le champ après une capture réussie ---
+
+test("textLeftAfterCapture: nothing typed meanwhile, the field is emptied", () => {
+  assert.equal(textLeftAfterCapture("Lait", "Lait"), "");
+  assert.equal(textLeftAfterCapture("Lait\nOeufs", "Lait\nOeufs"), "");
+});
+
+test("textLeftAfterCapture: only blank lines added meanwhile, the field is emptied", () => {
+  assert.equal(textLeftAfterCapture("Lait\n", "Lait"), "");
+  assert.equal(textLeftAfterCapture("Lait\n\n  \n", "Lait"), "");
+});
+
+test("textLeftAfterCapture: lines added after the sent text stay, without it", () => {
+  assert.equal(textLeftAfterCapture("Lait\nPain", "Lait"), "Pain");
+  assert.equal(textLeftAfterCapture("Lait\n\nPain\nSel", "Lait"), "Pain\nSel");
+  assert.equal(textLeftAfterCapture("Lait\nPain", "Lait\n"), "Pain");
+});
+
+test("textLeftAfterCapture: another text, or the sent line continued, stays whole", () => {
+  assert.equal(textLeftAfterCapture("Pain", "Lait"), "Pain");
+  assert.equal(textLeftAfterCapture("Laitue", "Lait"), "Laitue");
+  assert.equal(textLeftAfterCapture("", "Lait"), "");
 });

@@ -240,11 +240,23 @@ header h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02e
 /* Barre de saisie : champ arrondi qui grandit (≈ 4 lignes) + bouton rond.
    16 px minimum dans le champ : en dessous, iOS zoome la page au focus. */
 #capture-form {
+  position: relative;
   flex: 0 0 auto; display: flex; align-items: flex-end; gap: 10px;
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
   background: var(--cream); border-top: 1px solid var(--border-warm);
 }
 #capture-form[hidden] { display: none; }
+
+/* « Ajout en cours… » : étiquette posée au-dessus de la barre, hors du flux (rien
+   ne bouge), dans la marge basse de #main-view ; elle laisse passer les touchers.
+   Vide : invisible mais gardée dans la page pour VoiceOver. */
+#capture-status {
+  position: absolute; bottom: calc(100% + 3px); left: 50%; transform: translateX(-50%);
+  margin: 0; padding: 2px 12px; white-space: nowrap; pointer-events: none;
+  background: var(--card); border: 1px solid var(--border-warm); border-radius: 999px;
+  color: var(--sage-dark); font-size: 13px; font-weight: 600; line-height: 16px;
+}
+#capture-status:empty { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
 
 /* « Fermer » des écrans du menu (closeFooter.js) : Bilan, Historique, Réglages,
    Ma routine ouverte depuis le menu. Bas d'écran pleine largeur sous un trait,

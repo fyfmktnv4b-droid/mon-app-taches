@@ -5,7 +5,7 @@ import { setServerGate } from "./authGate.js";
 import { authTransition, authInput, serverGateOpen, offlineBannerText, SYNCING_TEXT_MS, signOutStep, signOutSheetText } from "./authLogic.js";
 import { readMarker, writeMarker, clearMarker, copyNeverRead } from "./lastUser.js";
 import { cacheOwner, TASKS_PENDING_TEXT } from "./lastUserLogic.js";
-import { MAX_TASK_LENGTH, longestTooLongLine, importanceFields } from "./syncLogic.js";
+import { MAX_TASK_LENGTH, longestTooLongLine, importanceFields, textLeftAfterCapture } from "./syncLogic.js";
 import { getImportant, getOthers, getUnsorted, getSorted, splitActiveAndArchived, splitOpenAndDone } from "./quadrants.js";
 import { exportBackup, EXPORT_PENDING_TEXT } from "./export.js";
 import { getSettings, setReminderTimes, setNotificationsEnabled, setWeeklyReviewEnabled } from "./settings.js";
@@ -75,6 +75,7 @@ const menuPanel = document.getElementById("menu-panel");
 const menuScrim = document.getElementById("menu-scrim");
 const captureForm = document.getElementById("capture-form");
 const captureInput = document.getElementById("capture-input");
+const captureStatus = document.getElementById("capture-status");
 const navHistory = document.getElementById("nav-history");
 const navSettings = document.getElementById("nav-settings");
 const navBilan = document.getElementById("nav-bilan");
@@ -1399,21 +1400,34 @@ exportButton.addEventListener("click", async () => {
 
 captureInput.addEventListener("input", fitCaptureInput);
 
+// Une capture à la fois : « + » touché pendant l'attente ne fait rien, sinon le
+// texte encore affiché partirait une seconde fois. Sans limite de temps.
+let capturing = false;
+
 captureForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!captureInput.value.trim()) return;
+  if (capturing) return;
+  const sent = captureInput.value;
+  if (!sent.trim()) return;
   clearAppError();
-  const tooLong = longestTooLongLine(captureInput.value);
+  const tooLong = longestTooLongLine(sent);
   if (tooLong) {
     // Le texte reste dans le champ pour pouvoir le raccourcir.
     showAppError(new Error(`Une tâche ne peut pas dépasser ${MAX_TASK_LENGTH} caractères (une ligne en fait ${tooLong}).`));
     return;
   }
-  await safely(() => captureTasks(captureInput.value));
-  // safely() avale l'erreur et l'affiche : on ne vide le champ que si ça a marché.
-  if (!appError.textContent) {
-    captureInput.value = "";
-    fitCaptureInput();
+  capturing = true;
+  captureStatus.textContent = "Ajout en cours…";
+  try {
+    // safely() avale l'erreur et l'affiche : on ne retire que ce qui est parti,
+    // et seulement si ça a marché.
+    if (await safely(() => captureTasks(sent))) {
+      captureInput.value = textLeftAfterCapture(captureInput.value, sent);
+      fitCaptureInput();
+    }
+  } finally {
+    capturing = false;
+    captureStatus.textContent = "";
   }
 });
 
